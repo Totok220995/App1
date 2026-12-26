@@ -23,14 +23,19 @@ import esp32NetKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/d
 import btManagerKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/data/BluetoothSppManager.kt?raw';
 import viewModelKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/viewmodel/WtpViewModel.kt?raw';
 import themeKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/ui/theme/Theme.kt?raw';
+import glMathKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/gl/GlMath.kt?raw';
+import glTexturesKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/gl/GlTextures.kt?raw';
+import glShadersKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/gl/GlShaders.kt?raw';
+import wtpSceneBuilderKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/gl/WtpSceneBuilder.kt?raw';
+import wtpGlRendererKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/gl/WtpGlRenderer.kt?raw';
 import schematicKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/ui/components/Schematic2D.kt?raw';
-import plant3dKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/ui/components/Plant3DIsometric.kt?raw';
+import plant3dViewKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/ui/components/Plant3DView.kt?raw';
 import dialogsKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/ui/components/Dialogs.kt?raw';
 import screenKt from '../../android-app/app/src/main/java/com/wtpmonitor/app/ui/WtpMonitorScreen.kt?raw';
 
 export interface ProjectFile {
   path: string;
-  group: 'GitHub Actions' | 'Gradle & Manifest' | 'Data & Konektivitas' | 'UI Jetpack Compose';
+  group: 'GitHub Actions' | 'Gradle & Manifest' | 'Data & Konektivitas' | 'Engine 3D OpenGL ES' | 'UI Jetpack Compose';
   label: string;
   summary: string;
   content: string;
@@ -189,6 +194,41 @@ export const PROJECT_FILES: ProjectFile[] = [
     content: viewModelKt,
   },
   {
+    path: 'android-app/app/src/main/java/com/wtpmonitor/app/gl/GlMath.kt',
+    group: 'Engine 3D OpenGL ES',
+    label: 'GlMath.kt',
+    summary: 'Matematika vektor 3D, VAO/VBO/IBO mesh buffer, dan builder geometri prosedural.',
+    content: glMathKt,
+  },
+  {
+    path: 'android-app/app/src/main/java/com/wtpmonitor/app/gl/GlTextures.kt',
+    group: 'Engine 3D OpenGL ES',
+    label: 'GlTextures.kt',
+    summary: 'Generator tekstur Bitmap mipmap (rumput, beton, dinding seng, lumpur, air, busa, cahaya, logo PPLI).',
+    content: glTexturesKt,
+  },
+  {
+    path: 'android-app/app/src/main/java/com/wtpmonitor/app/gl/GlShaders.kt',
+    group: 'Engine 3D OpenGL ES',
+    label: 'GlShaders.kt',
+    summary: 'Shader GLSL ES 3.0: bayangan 3×3 PCF, PBR-lite hemisphere, fog, langit dinamis, matahari/bulan/bintang.',
+    content: glShadersKt,
+  },
+  {
+    path: 'android-app/app/src/main/java/com/wtpmonitor/app/gl/WtpSceneBuilder.kt',
+    group: 'Engine 3D OpenGL ES',
+    label: 'WtpSceneBuilder.kt',
+    summary: 'Perakit seluruh kawasan WTP: bak, tangki, pompa, pipa, pabrik Indofood, kantor, parkiran, sungai, truk PPLI, dan satwa.',
+    content: wtpSceneBuilderKt,
+  },
+  {
+    path: 'android-app/app/src/main/java/com/wtpmonitor/app/gl/WtpGlRenderer.kt',
+    group: 'Engine 3D OpenGL ES',
+    label: 'WtpGlRenderer.kt',
+    summary: 'Renderer GLSurfaceView: shadow map 2048×2048, siklus siang-malam, animasi mesin/air/lampu, dan proyeksi label.',
+    content: wtpGlRendererKt,
+  },
+  {
     path: 'android-app/app/src/main/java/com/wtpmonitor/app/MainActivity.kt',
     group: 'UI Jetpack Compose',
     label: 'MainActivity.kt',
@@ -217,11 +257,11 @@ export const PROJECT_FILES: ProjectFile[] = [
     content: schematicKt,
   },
   {
-    path: 'android-app/app/src/main/java/com/wtpmonitor/app/ui/components/Plant3DIsometric.kt',
+    path: 'android-app/app/src/main/java/com/wtpmonitor/app/ui/components/Plant3DView.kt',
     group: 'UI Jetpack Compose',
-    label: 'Plant3DIsometric.kt',
-    summary: 'Tampilan 3D isometrik interaktif native (tanpa Three.js/WebView) dengan siklus siang-malam.',
-    content: plant3dKt,
+    label: 'Plant3DView.kt',
+    summary: 'Host OpenGL ES 3.0 dengan gestur multi-touch, menu lipat, mode layar penuh, dan label anti-tumpuk.',
+    content: plant3dViewKt,
   },
   {
     path: 'android-app/app/src/main/java/com/wtpmonitor/app/ui/components/Dialogs.kt',

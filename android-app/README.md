@@ -4,7 +4,7 @@ Aplikasi Android **native asli** (tanpa WebView dan tanpa menempelkan file HTML)
 
 ## Fitur Utama
 - **Skema 2D Native (`Canvas`)**: Area WWT & Area Utility dengan pipa animasi aliran air, baling-baling pompa berputar saat `RUN`, indikator `TRIP` merah, dan LED panel sumur.
-- **Tampilan 3D Isometrik Native (`Canvas`)**: Proyeksi 3D interaktif (geser untuk putar, zoom +/-), preset kamera (`Miring`, `Penuh`, `Atas`, `Dekat`, `Sungai`), siklus pencahayaan pagi/siang/sore/malam, area lampu malam, truk tangki, clarifier berputar, gelembung aerasi, pipa tembus, dan penanda operator shift.
+- **Tampilan 3D Real-Time Native (`OpenGL ES 3.0`)**: Engine 3D native penuh tanpa WebView/HTML dengan depth buffer 24-bit, bayangan real-time 2048×2048 PCF, tekstur prosedural mipmap, kubah langit dinamis (matahari, bulan, awan, bintang), sungai mengalir, pabrik Indofood, kantor, parkiran mobil, truk tangki PPLI, burung, bebek, ikan, pekerja patroli, bendera berkibar, pipa tembus, layar penuh, dan label anti-tumpang tindih.
 - **3 Mode Data**:
   - **Demo**: Data contoh tetap untuk pratinjau.
   - **WiFi Live**: Membaca `http://IP-ESP32/data` secara berkala (WWT port 8080 / Utility port 8081).

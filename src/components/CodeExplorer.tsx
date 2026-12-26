@@ -6,6 +6,7 @@ const GROUPS: ProjectFile['group'][] = [
   'GitHub Actions',
   'Gradle & Manifest',
   'Data & Konektivitas',
+  'Engine 3D OpenGL ES',
   'UI Jetpack Compose',
 ];
 

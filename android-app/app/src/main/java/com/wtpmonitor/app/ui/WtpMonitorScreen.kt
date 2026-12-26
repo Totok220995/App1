@@ -58,7 +58,7 @@ import com.wtpmonitor.app.data.PumpState
 import com.wtpmonitor.app.data.ViewMode
 import com.wtpmonitor.app.ui.components.AlarmHistoryDialog
 import com.wtpmonitor.app.ui.components.BluetoothPickerDialog
-import com.wtpmonitor.app.ui.components.Plant3DIsometric
+import com.wtpmonitor.app.ui.components.Plant3DView
 import com.wtpmonitor.app.ui.components.Schematic2D
 import com.wtpmonitor.app.ui.components.SettingsDialog
 import com.wtpmonitor.app.ui.components.ShiftScheduleDialog
@@ -428,7 +428,7 @@ fun WtpMonitorScreen(
                         }
                     )
                 } else {
-                    Plant3DIsometric(
+                    Plant3DView(
                         area = ui.area,
                         pumps = ui.pumps,
                         todMode = ui.todMode,

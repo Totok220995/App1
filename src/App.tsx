@@ -182,8 +182,8 @@ export default function App() {
                 />
                 <FeatureItem
                   icon={Smartphone}
-                  title="Tampilan 3D Isometrik Native"
-                  desc="Proyeksi 3D interaktif (geser putar & zoom) tanpa WebView/Three.js: siklus pagi–malam otomatis, lampu malam, truk tangki, clarifier berputar, dan zona pompa."
+                  title="Engine 3D OpenGL ES 3.0 Native"
+                  desc="Tampilan 3D real-time tanpa WebView/HTML: bayangan PCF 2048×2048, tekstur prosedural, langit dinamis, sungai & satwa hidup, truk PPLI, pipa tembus, mode layar penuh, dan label anti-tumpuk."
                 />
                 <FeatureItem
                   icon={Wifi}
