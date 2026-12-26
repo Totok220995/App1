@@ -7,6 +7,8 @@ import com.wtpmonitor.app.data.Area
 import com.wtpmonitor.app.data.PumpState
 import com.wtpmonitor.app.data.ShiftSchedule
 import com.wtpmonitor.app.data.TodMode
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 import javax.microedition.khronos.egl.EGLConfig
@@ -18,7 +20,14 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 import kotlin.math.sin
+
+enum class QualityMode(val label: String) {
+    RINGAN("Ringan"),
+    TINGGI("Tinggi"),
+    ULTRA("Ultra")
+}
 
 enum class ScreenLabelKind {
     SELECTED_PUMP,
@@ -59,55 +68,85 @@ data class TodSnapshot(
 )
 
 /**
- * Pure OpenGL ES 3.0 renderer for WTP Monitor:
- * - 2048x2048 directional shadow map with 3x3 PCF
- * - Procedural mipmapped textures & atmospheric sky dome with sun/moon/clouds/stars
- * - Real 24-bit depth buffer with double-sided ribbons, water ripples & additive VFX
- * - Smooth inertial orbit/pinch/pan camera + projected screen labels & pump ray picking
+ * AAA-style native OpenGL ES 3.0 renderer for WTP Monitor:
+ * - Cook-Torrance GGX PBR + dFdx/dFdy tangent normal maps + anisotropic filtering
+ * - Up to 3072x3072 16-tap rotated Poisson Disk PCF soft shadows
+ * - Multisampled HDR offscreen FBO (4x MSAA resolve) + Separable Gaussian Bloom + ACES composite
+ *   (gracefully falling back to native 4x MSAA backbuffer if a GPU lacks float render targets)
+ * - Rising Indofood chimney steam, animated boom gate, waving cloth flag, flapping birds,
+ *   truck headlight beams, dual-wave animated water, & non-overlapping projected labels.
  */
 class WtpGlRenderer(
     private val onLabelsUpdated: (List<ScreenLabel>) -> Unit,
-    private val onTodSnapshot: (TodSnapshot) -> Unit
+    private val onTodSnapshot: (TodSnapshot) -> Unit,
+    private val onFirstFrameReady: () -> Unit = {}
 ) : GLSurfaceView.Renderer {
 
     private var litProg = 0
     private var shadowProg = 0
     private var skyProg = 0
     private var unlitProg = 0
+    private var brightProg = 0
+    private var blurProg = 0
+    private var compProg = 0
 
     // Shadow map FBO
-    private val shadowSize = 2048
+    private var shadowSize = 2048
     private var shadowFbo = 0
     private var shadowTex = 0
     private var shadowAvailable = false
 
+    // Offscreen MSAA HDR + Bloom pipeline
+    private var hdrReady = false
+    private var msaaFbo = 0
+    private var msaaColorRb = 0
+    private var msaaDepthRb = 0
+    private var resolveFbo = 0
+    private var resolveTex = 0
+    private var bloomW = 1
+    private var bloomH = 1
+    private val bloomFbo = IntArray(2)
+    private val bloomTex = IntArray(2)
+    private var quadVao = 0
+    private var quadVbo = 0
+
     private var textures: GlTextures.TextureSet? = null
     private var scene: WtpScene? = null
+    private var firstFrameNotified = false
 
-    // Uniform locations - LIT
+    // LIT uniforms
     private var lModel = -1; private var lViewProj = -1; private var lLightVP = -1
-    private var lUvOff = -1; private var lTime = -1; private var lWind = -1
-    private var lTex = -1; private var lShadowMap = -1; private var lShadowEn = -1
+    private var lUvOff = -1; private var lTime = -1; private var lWind = -1; private var lCloth = -1
+    private var lTex = -1; private var lNormalMap = -1; private var lShadowMap = -1
+    private var lShadowEn = -1; private var lShadowSize = -1
     private var lCamPos = -1; private var lLightDir = -1; private var lLightCol = -1
     private var lLightInt = -1; private var lHemiSky = -1; private var lHemiGnd = -1
-    private var lHemiInt = -1; private var lFogCol = -1; private var lFogNear = -1
-    private var lFogFar = -1; private var lTint = -1; private var lEmissive = -1
-    private var lAlpha = -1; private var lRough = -1; private var lMetal = -1
-    private var lExposure = -1; private var lNightFactor = -1
+    private var lHemiInt = -1; private var lFogCol = -1; private var lSunGlow = -1
+    private var lFogNear = -1; private var lFogFar = -1
+    private var lTint = -1; private var lEmissive = -1; private var lAlpha = -1
+    private var lRough = -1; private var lMetal = -1; private var lNormalStr = -1
+    private var lMacro = -1; private var lWater = -1; private var lSubsurf = -1
+    private var lContactAO = -1; private var lExposure = -1; private var lNightFactor = -1
+    private var lHdrMode = -1
 
-    // Uniform locations - SHADOW
+    // SHADOW uniforms
     private var sModel = -1; private var sLightVP = -1
 
-    // Uniform locations - SKY
+    // SKY uniforms
     private var kViewProj = -1; private var kCamPos = -1; private var kSunDir = -1
     private var kMoonDir = -1; private var kZen = -1; private var kHor = -1
     private var kGnd = -1; private var kCloud = -1; private var kSunCol = -1
     private var kSunAmt = -1; private var kMoonAmt = -1; private var kStarsAmt = -1
-    private var kGlowAmt = -1; private var kTime = -1
+    private var kGlowAmt = -1; private var kExposure = -1; private var kHdrMode = -1; private var kTime = -1
 
-    // Uniform locations - UNLIT
+    // UNLIT uniforms
     private var uModel = -1; private var uViewProj = -1; private var uTex = -1
     private var uTint = -1; private var uAlpha = -1
+
+    // POST uniforms
+    private var bScene = -1; private var bThresh = -1
+    private var gInput = -1; private var gDir = -1
+    private var cScene = -1; private var cBloom = -1; private var cBloomStr = -1
 
     // Viewport & matrices
     private var viewW = 1
@@ -123,23 +162,24 @@ class WtpGlRenderer(
     private val outVec = FloatArray(4)
 
     // Smooth inertial camera
-    @Volatile private var camAz = 0.56f
-    @Volatile private var camPol = 0.94f
-    @Volatile private var camR = 50f
-    @Volatile private var camTx = 2f
-    @Volatile private var camTy = 1.4f
+    @Volatile private var camAz = 0.50f
+    @Volatile private var camPol = 0.96f
+    @Volatile private var camR = 52f
+    @Volatile private var camTx = 0f
+    @Volatile private var camTy = 1.6f
     @Volatile private var camTz = -27f
 
-    @Volatile private var tgtAz = 0.56f
-    @Volatile private var tgtPol = 0.94f
-    @Volatile private var tgtR = 50f
-    @Volatile private var tgtX = 2f
-    @Volatile private var tgtY = 1.4f
+    @Volatile private var tgtAz = 0.50f
+    @Volatile private var tgtPol = 0.96f
+    @Volatile private var tgtR = 52f
+    @Volatile private var tgtX = 0f
+    @Volatile private var tgtY = 1.6f
     @Volatile private var tgtZ = -27f
 
     private var lastArea: Area? = null
     @Volatile private var activeArea: Area = Area.WWT
     @Volatile private var todMode: TodMode = TodMode.AUTO
+    @Volatile private var qualityMode: QualityMode = QualityMode.ULTRA
     @Volatile private var nowMillis: Long = System.currentTimeMillis()
     @Volatile private var showLabels: Boolean = true
     @Volatile private var xrayPipes: Boolean = false
@@ -150,13 +190,13 @@ class WtpGlRenderer(
 
     private val pumpStates = ConcurrentHashMap<String, PumpState>()
 
-    // Animation timers
     private var startNano = System.nanoTime()
     private var lastFrameNano = System.nanoTime()
     private var elapsed = 0f
     private var lastLabelPushMs = 0L
     private var lastTodPushMs = 0L
     private var lastVpPushSig = 0f
+    private var eyeX = 0f; private var eyeY = 20f; private var eyeZ = 20f
 
     // Reusable lighting arrays
     private val zenCol = FloatArray(3)
@@ -168,6 +208,7 @@ class WtpGlRenderer(
     private val lightCol = FloatArray(3)
     private val fogCol = FloatArray(3)
     private val sunCol = FloatArray(3)
+    private val sunGlowCol = FloatArray(3)
     private val sunDir = FloatArray(3)
     private val moonDir = FloatArray(3)
     private val lightDir = FloatArray(3)
@@ -177,7 +218,6 @@ class WtpGlRenderer(
     private val tmpRgb = FloatArray(3)
     private val tmpEm = FloatArray(3)
 
-    // Precomputed patrol waypoints
     private val workerPathA = listOf(
         Vec3f(-14f, 0.02f, 2.2f), Vec3f(10f, 0.02f, 2.2f),
         Vec3f(10f, 0.02f, 15.6f), Vec3f(-14f, 0.02f, 15.6f)
@@ -186,9 +226,8 @@ class WtpGlRenderer(
         Vec3f(-14f, 0.02f, -32.6f), Vec3f(18f, 0.02f, -32.6f),
         Vec3f(18f, 0.02f, -43.5f), Vec3f(-14f, 0.02f, -43.5f)
     )
-
     private val truckLoop = listOf(
-        Vec3f(-17f, 0.02f, 41f),
+        Vec3f(-17f, 0.02f, 43.5f),
         Vec3f(-17f, 0.02f, 2.6f),
         Vec3f(17f, 0.02f, 2.6f),
         Vec3f(17f, 0.02f, -20.5f),
@@ -200,6 +239,7 @@ class WtpGlRenderer(
         area: Area,
         pumps: Map<String, PumpState>,
         tod: TodMode,
+        quality: QualityMode,
         nowMs: Long,
         labelsVisible: Boolean,
         xray: Boolean,
@@ -210,6 +250,7 @@ class WtpGlRenderer(
         lastArea = area
         activeArea = area
         todMode = tod
+        qualityMode = quality
         nowMillis = nowMs
         showLabels = labelsVisible
         xrayPipes = xray
@@ -232,21 +273,21 @@ class WtpGlRenderer(
     }
 
     fun flyTo(target: Vec3f, r: Float, az: Float, pol: Float) {
-        tgtX = target.x.coerceIn(-42f, 42f)
+        tgtX = target.x.coerceIn(-44f, 44f)
         tgtY = target.y.coerceIn(0f, 12f)
         tgtZ = target.z.coerceIn(-52f, 46f)
-        tgtR = r.coerceIn(9f, 120f)
+        tgtR = r.coerceIn(9f, 128f)
         tgtAz = az
-        tgtPol = pol.coerceIn(0.18f, 1.42f)
+        tgtPol = pol.coerceIn(0.18f, 1.44f)
     }
 
     fun orbit(dxPx: Float, dyPx: Float) {
-        tgtAz -= dxPx * 0.0068f
-        tgtPol = (tgtPol - dyPx * 0.0056f).coerceIn(0.18f, 1.42f)
+        tgtAz -= dxPx * 0.0066f
+        tgtPol = (tgtPol - dyPx * 0.0054f).coerceIn(0.18f, 1.44f)
     }
 
     fun zoomBy(factor: Float) {
-        tgtR = (tgtR * factor).coerceIn(9f, 120f)
+        tgtR = (tgtR * factor).coerceIn(9f, 128f)
     }
 
     fun pan(dxPx: Float, dyPx: Float) {
@@ -255,7 +296,7 @@ class WtpGlRenderer(
         val fwdZ = -cos(camAz)
         val rightX = cos(camAz)
         val rightZ = -sin(camAz)
-        tgtX = (tgtX - (rightX * dxPx - fwdX * dyPx) * scale).coerceIn(-42f, 42f)
+        tgtX = (tgtX - (rightX * dxPx - fwdX * dyPx) * scale).coerceIn(-44f, 44f)
         tgtZ = (tgtZ - (rightZ * dxPx - fwdZ * dyPx) * scale).coerceIn(-52f, 46f)
     }
 
@@ -282,6 +323,7 @@ class WtpGlRenderer(
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        firstFrameNotified = false
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LESS)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -291,14 +333,25 @@ class WtpGlRenderer(
         shadowProg = GlShaders.compileProgram(GlShaders.SHADOW_VS, GlShaders.SHADOW_FS)
         skyProg = GlShaders.compileProgram(GlShaders.SKY_VS, GlShaders.SKY_FS)
         unlitProg = GlShaders.compileProgram(GlShaders.UNLIT_VS, GlShaders.UNLIT_FS)
+        brightProg = GlShaders.compileProgram(GlShaders.POST_VS, GlShaders.BRIGHT_FS)
+        blurProg = GlShaders.compileProgram(GlShaders.POST_VS, GlShaders.BLUR_FS)
+        compProg = GlShaders.compileProgram(GlShaders.POST_VS, GlShaders.COMPOSITE_FS)
         cacheUniforms()
+        createFullscreenQuad()
 
         textures?.dispose()
-        textures = GlTextures.createAll()
+        textures = GlTextures.createAll(highRes = qualityMode != QualityMode.RINGAN)
 
         scene?.dispose()
         scene = WtpSceneBuilder.build { key -> pumpStates[key]?.isActiveRun == true }
 
+        val maxTexBuf = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTexBuf, 0)
+        shadowSize = when {
+            qualityMode == QualityMode.ULTRA && maxTexBuf[0] >= 3072 -> 3072
+            maxTexBuf[0] >= 2048 -> 2048
+            else -> 1024
+        }
         setupShadowMap()
 
         startNano = System.nanoTime()
@@ -313,9 +366,12 @@ class WtpGlRenderer(
         lUvOff = GLES30.glGetUniformLocation(litProg, "uUvOffset")
         lTime = GLES30.glGetUniformLocation(litProg, "uTime")
         lWind = GLES30.glGetUniformLocation(litProg, "uWindStrength")
+        lCloth = GLES30.glGetUniformLocation(litProg, "uClothFlag")
         lTex = GLES30.glGetUniformLocation(litProg, "uTex")
+        lNormalMap = GLES30.glGetUniformLocation(litProg, "uNormalMap")
         lShadowMap = GLES30.glGetUniformLocation(litProg, "uShadowMap")
         lShadowEn = GLES30.glGetUniformLocation(litProg, "uShadowEnabled")
+        lShadowSize = GLES30.glGetUniformLocation(litProg, "uShadowMapSize")
         lCamPos = GLES30.glGetUniformLocation(litProg, "uCamPos")
         lLightDir = GLES30.glGetUniformLocation(litProg, "uLightDir")
         lLightCol = GLES30.glGetUniformLocation(litProg, "uLightColor")
@@ -324,6 +380,7 @@ class WtpGlRenderer(
         lHemiGnd = GLES30.glGetUniformLocation(litProg, "uHemiGround")
         lHemiInt = GLES30.glGetUniformLocation(litProg, "uHemiIntensity")
         lFogCol = GLES30.glGetUniformLocation(litProg, "uFogColor")
+        lSunGlow = GLES30.glGetUniformLocation(litProg, "uSunGlowColor")
         lFogNear = GLES30.glGetUniformLocation(litProg, "uFogNear")
         lFogFar = GLES30.glGetUniformLocation(litProg, "uFogFar")
         lTint = GLES30.glGetUniformLocation(litProg, "uTint")
@@ -331,8 +388,14 @@ class WtpGlRenderer(
         lAlpha = GLES30.glGetUniformLocation(litProg, "uAlpha")
         lRough = GLES30.glGetUniformLocation(litProg, "uRoughness")
         lMetal = GLES30.glGetUniformLocation(litProg, "uMetallic")
+        lNormalStr = GLES30.glGetUniformLocation(litProg, "uNormalStrength")
+        lMacro = GLES30.glGetUniformLocation(litProg, "uMacroVar")
+        lWater = GLES30.glGetUniformLocation(litProg, "uIsWater")
+        lSubsurf = GLES30.glGetUniformLocation(litProg, "uSubsurface")
+        lContactAO = GLES30.glGetUniformLocation(litProg, "uContactAO")
         lExposure = GLES30.glGetUniformLocation(litProg, "uExposure")
         lNightFactor = GLES30.glGetUniformLocation(litProg, "uNightFactor")
+        lHdrMode = GLES30.glGetUniformLocation(litProg, "uHdrMode")
 
         sModel = GLES30.glGetUniformLocation(shadowProg, "uModel")
         sLightVP = GLES30.glGetUniformLocation(shadowProg, "uLightVP")
@@ -350,6 +413,8 @@ class WtpGlRenderer(
         kMoonAmt = GLES30.glGetUniformLocation(skyProg, "uMoonAmt")
         kStarsAmt = GLES30.glGetUniformLocation(skyProg, "uStarsAmt")
         kGlowAmt = GLES30.glGetUniformLocation(skyProg, "uGlowAmt")
+        kExposure = GLES30.glGetUniformLocation(skyProg, "uExposure")
+        kHdrMode = GLES30.glGetUniformLocation(skyProg, "uHdrMode")
         kTime = GLES30.glGetUniformLocation(skyProg, "uTime")
 
         uModel = GLES30.glGetUniformLocation(unlitProg, "uModel")
@@ -357,6 +422,32 @@ class WtpGlRenderer(
         uTex = GLES30.glGetUniformLocation(unlitProg, "uTex")
         uTint = GLES30.glGetUniformLocation(unlitProg, "uTint")
         uAlpha = GLES30.glGetUniformLocation(unlitProg, "uAlpha")
+
+        bScene = GLES30.glGetUniformLocation(brightProg, "uScene")
+        bThresh = GLES30.glGetUniformLocation(brightProg, "uThreshold")
+        gInput = GLES30.glGetUniformLocation(blurProg, "uInput")
+        gDir = GLES30.glGetUniformLocation(blurProg, "uDir")
+        cScene = GLES30.glGetUniformLocation(compProg, "uScene")
+        cBloom = GLES30.glGetUniformLocation(compProg, "uBloom")
+        cBloomStr = GLES30.glGetUniformLocation(compProg, "uBloomStrength")
+    }
+
+    private fun createFullscreenQuad() {
+        val verts = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+        val vaos = IntArray(1)
+        val vbos = IntArray(1)
+        GLES30.glGenVertexArrays(1, vaos, 0)
+        GLES30.glGenBuffers(1, vbos, 0)
+        quadVao = vaos[0]; quadVbo = vbos[0]
+        GLES30.glBindVertexArray(quadVao)
+        val fb = ByteBuffer.allocateDirect(verts.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(verts); position(0)
+        }
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, quadVbo)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, verts.size * 4, fb, GLES30.GL_STATIC_DRAW)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 8, 0)
+        GLES30.glBindVertexArray(0)
     }
 
     private fun setupShadowMap() {
@@ -365,29 +456,15 @@ class WtpGlRenderer(
     }
 
     private fun tryInitShadowFbo(internalFmt: Int): Boolean {
-        if (shadowFbo != 0) {
-            GLES30.glDeleteFramebuffers(1, intArrayOf(shadowFbo), 0)
-            shadowFbo = 0
-        }
-        if (shadowTex != 0) {
-            GLES30.glDeleteTextures(1, intArrayOf(shadowTex), 0)
-            shadowTex = 0
-        }
+        if (shadowFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(shadowFbo), 0)
+        if (shadowTex != 0) GLES30.glDeleteTextures(1, intArrayOf(shadowTex), 0)
 
         val texs = IntArray(1)
         GLES30.glGenTextures(1, texs, 0)
         shadowTex = texs[0]
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex)
-        val type = if (internalFmt == GLES30.GL_DEPTH_COMPONENT24) {
-            GLES30.GL_UNSIGNED_INT
-        } else {
-            GLES30.GL_UNSIGNED_SHORT
-        }
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D, 0, internalFmt,
-            shadowSize, shadowSize, 0,
-            GLES30.GL_DEPTH_COMPONENT, type, null
-        )
+        val type = if (internalFmt == GLES30.GL_DEPTH_COMPONENT24) GLES30.GL_UNSIGNED_INT else GLES30.GL_UNSIGNED_SHORT
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, internalFmt, shadowSize, shadowSize, 0, GLES30.GL_DEPTH_COMPONENT, type, null)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
@@ -397,13 +474,7 @@ class WtpGlRenderer(
         GLES30.glGenFramebuffers(1, fbos, 0)
         shadowFbo = fbos[0]
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo)
-        GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER,
-            GLES30.GL_DEPTH_ATTACHMENT,
-            GLES30.GL_TEXTURE_2D,
-            shadowTex,
-            0
-        )
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_TEXTURE_2D, shadowTex, 0)
         GLES30.glDrawBuffers(1, intArrayOf(GLES30.GL_NONE), 0)
         GLES30.glReadBuffer(GLES30.GL_NONE)
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
@@ -412,12 +483,121 @@ class WtpGlRenderer(
         return status == GLES30.GL_FRAMEBUFFER_COMPLETE
     }
 
+    private fun hasExtension(name: String): Boolean {
+        val countBuf = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_NUM_EXTENSIONS, countBuf, 0)
+        if (countBuf[0] > 0) {
+            for (i in 0 until countBuf[0]) {
+                if (GLES30.glGetStringi(GLES30.GL_EXTENSIONS, i) == name) return true
+            }
+        }
+        val legacy = GLES30.glGetString(GLES30.GL_EXTENSIONS) ?: ""
+        return legacy.contains(name)
+    }
+
+    private fun setupHdrPipeline(w: Int, h: Int) {
+        releaseHdrPipeline()
+        val hasFloatColor = hasExtension("GL_EXT_color_buffer_float") ||
+            hasExtension("GL_EXT_color_buffer_half_float")
+        if (!hasFloatColor) {
+            hdrReady = false
+            return
+        }
+
+        // Check max MSAA samples supported by driver
+        val maxSamplesBuf = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_SAMPLES, maxSamplesBuf, 0)
+        val samples = maxSamplesBuf[0].coerceIn(1, 4)
+
+        try {
+            // 1. Multisampled HDR renderbuffer FBO (4x MSAA + RGBA16F + DEPTH24)
+            val fbos = IntArray(1)
+            GLES30.glGenFramebuffers(1, fbos, 0)
+            msaaFbo = fbos[0]
+            val rbs = IntArray(2)
+            GLES30.glGenRenderbuffers(2, rbs, 0)
+            msaaColorRb = rbs[0]; msaaDepthRb = rbs[1]
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, msaaFbo)
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, msaaColorRb)
+            GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, samples, GLES30.GL_RGBA16F, w, h)
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_RENDERBUFFER, msaaColorRb)
+
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, msaaDepthRb)
+            GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, samples, GLES30.GL_DEPTH_COMPONENT24, w, h)
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, msaaDepthRb)
+
+            if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                releaseHdrPipeline()
+                return
+            }
+
+            // 2. Single-sample resolve HDR texture
+            val resFbo = IntArray(1)
+            GLES30.glGenFramebuffers(1, resFbo, 0)
+            resolveFbo = resFbo[0]
+            resolveTex = createColorTex(w, h, GLES30.GL_RGBA16F, GLES30.GL_HALF_FLOAT)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, resolveFbo)
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, resolveTex, 0)
+            if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                releaseHdrPipeline()
+                return
+            }
+
+            // 3. Half/quarter resolution ping-pong Bloom buffers
+            bloomW = max(64, w / 3)
+            bloomH = max(64, h / 3)
+            GLES30.glGenFramebuffers(2, bloomFbo, 0)
+            for (i in 0..1) {
+                bloomTex[i] = createColorTex(bloomW, bloomH, GLES30.GL_RGBA16F, GLES30.GL_HALF_FLOAT)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFbo[i])
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, bloomTex[i], 0)
+                if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                    releaseHdrPipeline()
+                    return
+                }
+            }
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            hdrReady = true
+        } catch (_: Throwable) {
+            releaseHdrPipeline()
+        }
+    }
+
+    private fun createColorTex(w: Int, h: Int, internalFmt: Int, type: Int): Int {
+        val t = IntArray(1)
+        GLES30.glGenTextures(1, t, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, t[0])
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, internalFmt, w, h, 0, GLES30.GL_RGBA, type, null)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        return t[0]
+    }
+
+    private fun releaseHdrPipeline() {
+        hdrReady = false
+        if (msaaFbo != 0) { GLES30.glDeleteFramebuffers(1, intArrayOf(msaaFbo), 0); msaaFbo = 0 }
+        if (msaaColorRb != 0) { GLES30.glDeleteRenderbuffers(1, intArrayOf(msaaColorRb), 0); msaaColorRb = 0 }
+        if (msaaDepthRb != 0) { GLES30.glDeleteRenderbuffers(1, intArrayOf(msaaDepthRb), 0); msaaDepthRb = 0 }
+        if (resolveFbo != 0) { GLES30.glDeleteFramebuffers(1, intArrayOf(resolveFbo), 0); resolveFbo = 0 }
+        if (resolveTex != 0) { GLES30.glDeleteTextures(1, intArrayOf(resolveTex), 0); resolveTex = 0 }
+        for (i in 0..1) {
+            if (bloomFbo[i] != 0) { GLES30.glDeleteFramebuffers(1, intArrayOf(bloomFbo[i]), 0); bloomFbo[i] = 0 }
+            if (bloomTex[i] != 0) { GLES30.glDeleteTextures(1, intArrayOf(bloomTex[i]), 0); bloomTex[i] = 0 }
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    }
+
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewW = max(1, width)
         viewH = max(1, height)
         GLES30.glViewport(0, 0, viewW, viewH)
         val aspect = viewW.toFloat() / viewH.toFloat()
-        Matrix.perspectiveM(projM, 0, 44f, aspect, 0.4f, 520f)
+        Matrix.perspectiveM(projM, 0, 44f, aspect, 0.4f, 540f)
+        setupHdrPipeline(viewW, viewH)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -429,7 +609,9 @@ class WtpGlRenderer(
         lastFrameNano = nowNano
         elapsed = (nowNano - startNano) / 1_000_000_000f
 
-        // Smooth inertial camera interpolation
+        val useHdr = hdrReady && qualityMode != QualityMode.RINGAN
+
+        // Smooth inertial camera
         val damp = 1f - kotlin.math.exp(-dt * 9.5f)
         camAz += (tgtAz - camAz) * damp
         camPol += (tgtPol - camPol) * damp
@@ -439,49 +621,42 @@ class WtpGlRenderer(
         camTz += (tgtZ - camTz) * damp
 
         val sinP = sin(camPol)
-        val eyeX = camTx + camR * sinP * sin(camAz)
-        val eyeY = camTy + camR * cos(camPol)
-        val eyeZ = camTz + camR * sinP * cos(camAz)
+        eyeX = camTx + camR * sinP * sin(camAz)
+        eyeY = camTy + camR * cos(camPol)
+        eyeZ = camTz + camR * sinP * cos(camAz)
         Matrix.setLookAtM(viewM, 0, eyeX, eyeY, eyeZ, camTx, camTy, camTz, 0f, 1f, 0f)
         Matrix.multiplyMM(viewProjM, 0, projM, 0, viewM, 0)
 
-        // Compute time-of-day atmosphere
-        val todHour = resolveHour()
-        val env = computeEnvironment(todHour)
+        val env = computeEnvironment(resolveHour())
         val nightK = env.nightK
         val nowSys = System.currentTimeMillis()
         if (nowSys - lastTodPushMs > 900L) {
             lastTodPushMs = nowSys
-            onTodSnapshot(
-                TodSnapshot(
-                    label = env.label,
-                    clockText = ShiftSchedule.formatClock(nowMillis),
-                    isNight = nightK > 0.42f
-                )
-            )
+            onTodSnapshot(TodSnapshot(env.label, ShiftSchedule.formatClock(nowMillis), nightK > 0.42f))
         }
 
-        // Compute texel-snapped directional shadow frustum around plant focus
-        val halfSpan = max(36f, min(68f, camR * 0.92f))
+        // Texel-snapped directional shadow frustum
+        val halfSpan = max(38f, min(74f, camR * 0.94f))
         val snapWorld = (halfSpan * 2f) / shadowSize
-        val scx = kotlin.math.round(camTx / snapWorld) * snapWorld
-        val scz = kotlin.math.round(camTz / snapWorld) * snapWorld
+        val scx = round(camTx / snapWorld) * snapWorld
+        val scz = round(camTz / snapWorld) * snapWorld
         Matrix.setLookAtM(
             lightViewM, 0,
-            scx + lightDir[0] * 78f, lightDir[1] * 78f, scz + lightDir[2] * 78f,
+            scx + lightDir[0] * 86f, lightDir[1] * 86f, scz + lightDir[2] * 86f,
             scx, 0f, scz,
             0f, 1f, 0f
         )
-        Matrix.orthoM(lightProjM, 0, -halfSpan, halfSpan, -halfSpan, halfSpan, 14f, 175f)
+        Matrix.orthoM(lightProjM, 0, -halfSpan, halfSpan, -halfSpan, halfSpan, 14f, 188f)
         Matrix.multiplyMM(lightVPM, 0, lightProjM, 0, lightViewM, 0)
 
-        // --- Dynamic object poses ---
-        val truckPose = sampleLoop(truckLoop, (elapsed * 0.032f) % 1f)
+        // Dynamic poses
+        val truckPose = sampleLoop(truckLoop, (elapsed * 0.030f) % 1f)
         val truckWheelRot = elapsed * 240f
-        val flagYawDeg = sin(elapsed * 2.6f) * 10f + cos(elapsed * 4.3f) * 4f
+        val distToGate = hypot(truckPose.x - (-17f), truckPose.z - 43.5f)
+        val gateLiftDeg = smoothstep(14f, 6f, distToGate) * 78f
         val infOn = isOn("INF1") || isOn("INF2")
 
-        // ---------------- PASS 1: DIRECTIONAL SHADOW MAP ----------------
+        // ---------------- PASS 1: HIGH-RES SHADOW MAP ----------------
         if (shadowAvailable && env.lightInt > 0.05f) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo)
             GLES30.glViewport(0, 0, shadowSize, shadowSize)
@@ -491,12 +666,15 @@ class WtpGlRenderer(
             GLES30.glColorMask(false, false, false, false)
             GLES30.glDepthMask(true)
             GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
-            GLES30.glPolygonOffset(2.5f, 3.5f)
+            GLES30.glPolygonOffset(2.2f, 3.2f)
 
             drawShadowId(sc.concrete)
             drawShadowId(sc.paveMatte)
+            drawShadowId(sc.roofMetal)
             drawShadowId(sc.steel)
             drawShadowId(sc.factoryWall)
+            drawShadowId(sc.plasterWall)
+            drawShadowId(sc.woodDeck)
             drawShadowId(sc.trunksRocks)
             drawShadowId(sc.foliage)
             drawShadowId(sc.pumpStatic)
@@ -506,15 +684,13 @@ class WtpGlRenderer(
             }
             sc.pumpHandles.forEach { drawShadowId(it.motorMesh) }
 
-            // Dynamic casters
             setTransRot(3f, 1.72f, -38f, 0f, 1f, 0f, 0f)
             if (infOn) Matrix.rotateM(modelM, 0, elapsed * 58f, 1f, 0f, 0f)
             drawShadowM(sc.rotaryDrum)
 
-            setTransRot(7.5f, 3.68f, -38f, elapsed * 12f, 0f, 1f, 0f)
+            setTransRot(7.5f, 3.74f, -38f, elapsed * 12f, 0f, 1f, 0f)
             drawShadowM(sc.clarifierArm1)
-
-            setTransRot(7f, 3.68f, -26f, -elapsed * 10f, 0f, 1f, 0f)
+            setTransRot(7f, 3.74f, -26f, -elapsed * 10f, 0f, 1f, 0f)
             drawShadowM(sc.clarifierArm2)
 
             setTruckMatrix(truckPose)
@@ -522,10 +698,10 @@ class WtpGlRenderer(
 
             GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
             GLES30.glColorMask(true, true, true, true)
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         }
 
-        // ---------------- PASS 2: MAIN SCENE ----------------
+        // ---------------- PASS 2: MAIN PBR SCENE ----------------
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, if (useHdr) msaaFbo else 0)
         GLES30.glViewport(0, 0, viewW, viewH)
         GLES30.glClearColor(horCol[0], horCol[1], horCol[2], 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
@@ -539,6 +715,7 @@ class WtpGlRenderer(
         GLES30.glUniformMatrix4fv(lLightVP, 1, false, lightVPM, 0)
         GLES30.glUniform1f(lTime, elapsed)
         GLES30.glUniform1f(lShadowEn, if (shadowAvailable && env.lightInt > 0.05f) 1f else 0f)
+        GLES30.glUniform1f(lShadowSize, shadowSize.toFloat())
         GLES30.glUniform3f(lCamPos, eyeX, eyeY, eyeZ)
         GLES30.glUniform3fv(lLightDir, 1, lightDir, 0)
         GLES30.glUniform3fv(lLightCol, 1, lightCol, 0)
@@ -547,62 +724,81 @@ class WtpGlRenderer(
         GLES30.glUniform3fv(lHemiGnd, 1, hemiGndCol, 0)
         GLES30.glUniform1f(lHemiInt, env.hemiInt)
         GLES30.glUniform3fv(lFogCol, 1, fogCol, 0)
-        GLES30.glUniform1f(lFogNear, 68f)
-        GLES30.glUniform1f(lFogFar, 255f)
+        GLES30.glUniform3fv(lSunGlow, 1, sunGlowCol, 0)
+        GLES30.glUniform1f(lFogNear, 78f)
+        GLES30.glUniform1f(lFogFar, 275f)
         GLES30.glUniform1f(lExposure, env.exposure)
         GLES30.glUniform1f(lNightFactor, nightK)
+        GLES30.glUniform1f(lHdrMode, if (useHdr) 1f else 0f)
+        GLES30.glUniform1f(lCloth, 0f)
 
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex)
-        GLES30.glUniform1i(lShadowMap, 1)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glUniform1i(lShadowMap, 2)
+        GLES30.glUniform1i(lNormalMap, 1)
         GLES30.glUniform1i(lTex, 0)
 
-        // Static opaque batches
-        drawLit(sc.ground, tx.grass, rough = 0.96f, metal = 0f)
-        drawLit(sc.concrete, tx.concrete, rough = 0.88f, metal = 0f)
-        drawLit(sc.paveMatte, tx.white, rough = 0.85f, metal = 0f)
-        drawLit(sc.steel, tx.white, rough = 0.34f, metal = 0.72f)
-        drawLit(sc.factoryWall, tx.wall, rough = 0.86f, metal = 0.08f)
-        drawLit(sc.riverMud, tx.mud, rough = 0.95f, metal = 0f)
-        drawLit(sc.trunksRocks, tx.white, rough = 0.92f, metal = 0f)
-        drawLit(sc.foliage, tx.white, rough = 0.88f, metal = 0f, wind = 0.045f)
-        drawLit(sc.pumpStatic, tx.white, rough = 0.40f, metal = 0.48f)
+        // PBR terrain & architecture batches with dedicated albedo + normal maps
+        drawLit(sc.ground, tx.grass.albedo, tx.grass.normal, nStr = 0.85f, rough = 0.94f, metal = 0f, macro = 1f)
+        drawLit(sc.hills, tx.grass.albedo, tx.grass.normal, nStr = 0.45f, rough = 0.95f, metal = 0f, macro = 1f)
+        drawLit(sc.concrete, tx.concrete.albedo, tx.concrete.normal, nStr = 0.95f, rough = 0.84f, metal = 0f, ao = 0.6f)
+        drawLit(sc.asphalt, tx.asphalt.albedo, tx.asphalt.normal, nStr = 1.0f, rough = 0.78f, metal = 0.05f)
+        drawLit(sc.paveMatte, tx.white, tx.flatNormal, nStr = 0f, rough = 0.68f, metal = 0.08f, ao = 0.5f)
+        drawLit(sc.roofMetal, tx.roofStandingSeam.albedo, tx.roofStandingSeam.normal, nStr = 1.15f, rough = 0.46f, metal = 0.55f)
+        drawLit(sc.steel, tx.steelPlate.albedo, tx.steelPlate.normal, nStr = 0.75f, rough = 0.30f, metal = 0.78f, ao = 0.65f)
+        drawLit(sc.factoryWall, tx.wallCorrugated.albedo, tx.wallCorrugated.normal, nStr = 1.1f, rough = 0.58f, metal = 0.25f, ao = 0.85f)
+        drawLit(sc.plasterWall, tx.plaster.albedo, tx.plaster.normal, nStr = 0.55f, rough = 0.86f, metal = 0f, ao = 0.85f)
+        drawLit(sc.woodDeck, tx.woodPlank.albedo, tx.woodPlank.normal, nStr = 1.0f, rough = 0.82f, metal = 0f)
+        drawLit(sc.riverMud, tx.mud.albedo, tx.mud.normal, nStr = 1.1f, rough = 0.76f, metal = 0f)
+        drawLit(sc.trunksRocks, tx.mud.albedo, tx.mud.normal, nStr = 0.55f, rough = 0.90f, metal = 0f)
+        drawLit(sc.foliage, tx.white, tx.flatNormal, nStr = 0f, rough = 0.82f, metal = 0f, wind = 0.042f, subsurf = 0.68f)
+        drawLit(sc.pumpStatic, tx.steelPlate.albedo, tx.steelPlate.normal, nStr = 0.4f, rough = 0.36f, metal = 0.56f, ao = 0.4f)
 
-        // Windows glow warmly at dusk/night
+        // Reflective windows (warm glowing office interiors at dusk/night)
         val winGlow = smoothstep(0.18f, 0.85f, nightK)
-        tmpEm[0] = 1.0f * winGlow * 0.85f
-        tmpEm[1] = 0.80f * winGlow * 0.78f
-        tmpEm[2] = 0.42f * winGlow * 0.62f
-        drawLit(sc.windows, tx.white, rough = 0.14f, metal = 0.25f, emissive = tmpEm)
+        tmpEm[0] = 1.0f * winGlow * 0.98f
+        tmpEm[1] = 0.78f * winGlow * 0.85f
+        tmpEm[2] = 0.40f * winGlow * 0.64f
+        drawLit(sc.windows, tx.windowFacade, tx.flatNormal, nStr = 0f, rough = 0.12f, metal = 0.35f, emissive = tmpEm)
 
-        // Street lamp bulbs
-        val lampGlow = 0.25f + smoothstep(0.22f, 0.75f, nightK) * 1.45f
-        tmpEm[0] = 1.0f * lampGlow
-        tmpEm[1] = 0.88f * lampGlow
-        tmpEm[2] = 0.60f * lampGlow
-        drawLit(sc.lampBulbs, tx.white, rough = 0.2f, metal = 0f, emissive = tmpEm)
+        // Illuminated crisp corporate & safety signboards
+        val signBoost = 0.16f + nightK * 0.68f
+        tmpEm[0] = signBoost; tmpEm[1] = signBoost; tmpEm[2] = signBoost
+        drawLit(sc.signIndofood, tx.indofoodSign, tx.flatNormal, nStr = 0f, rough = 0.42f, metal = 0.05f, emissive = tmpEm)
+        drawLit(sc.signKantor, tx.kantorSign, tx.flatNormal, nStr = 0f, rough = 0.42f, metal = 0.05f, emissive = tmpEm)
+        drawLit(sc.signSatpam, tx.satpamSign, tx.flatNormal, nStr = 0f, rough = 0.42f, metal = 0.05f, emissive = tmpEm)
+        drawLit(sc.signPanel, tx.panelSign, tx.flatNormal, nStr = 0f, rough = 0.42f, metal = 0.05f, emissive = tmpEm)
+        drawLit(sc.signChemical, tx.chemicalSign, tx.flatNormal, nStr = 0f, rough = 0.42f, metal = 0.05f, emissive = tmpEm)
+
+        // Street lamp bulbs (strong emissive triggers real HDR bloom!)
+        val lampGlow = 0.35f + smoothstep(0.2f, 0.75f, nightK) * 2.4f
+        tmpEm[0] = 1.0f * lampGlow; tmpEm[1] = 0.88f * lampGlow; tmpEm[2] = 0.58f * lampGlow
+        drawLit(sc.lampBulbs, tx.white, tx.flatNormal, nStr = 0f, rough = 0.2f, metal = 0f, emissive = tmpEm)
 
         // UV Filter glowing panel
         val uvOn = isOn("UV1") || isOn("UV2")
-        val uvPulse = if (uvOn) 0.85f + 0.35f * sin(elapsed * 4.5f) else 0.12f
-        tmpEm[0] = 0.36f * uvPulse
-        tmpEm[1] = 0.30f * uvPulse
-        tmpEm[2] = 1.0f * uvPulse
-        drawLit(sc.uvPanel, tx.white, rough = 0.25f, metal = 0.1f, emissive = tmpEm)
+        val uvPulse = if (uvOn) 1.35f + 0.5f * sin(elapsed * 4.5f) else 0.14f
+        tmpEm[0] = 0.38f * uvPulse; tmpEm[1] = 0.32f * uvPulse; tmpEm[2] = 1.0f * uvPulse
+        drawLit(sc.uvPanel, tx.white, tx.flatNormal, nStr = 0f, rough = 0.22f, metal = 0.1f, emissive = tmpEm)
+
+        // Dynamic animated boom gate
+        Matrix.setIdentityM(modelM, 0)
+        Matrix.translateM(modelM, 0, sc.gatePivot.x, sc.gatePivot.y, sc.gatePivot.z)
+        Matrix.rotateM(modelM, 0, gateLiftDeg, 0f, 0f, 1f)
+        drawLit(sc.gateBoom, tx.white, tx.flatNormal, nStr = 0f, rough = 0.4f, metal = 0.35f, model = modelM)
 
         // Animated rotary screen drum
         setTransRot(3f, 1.72f, -38f, 0f, 1f, 0f, 0f)
         if (infOn) Matrix.rotateM(modelM, 0, elapsed * 58f, 1f, 0f, 0f)
-        drawLit(sc.rotaryDrum, tx.white, rough = 0.34f, metal = 0.68f, model = modelM)
+        drawLit(sc.rotaryDrum, tx.steelPlate.albedo, tx.steelPlate.normal, nStr = 0.6f, rough = 0.32f, metal = 0.72f, model = modelM)
 
         // Clarifier rotating skimmer bridges
-        setTransRot(7.5f, 3.68f, -38f, elapsed * 12f, 0f, 1f, 0f)
-        drawLit(sc.clarifierArm1, tx.white, rough = 0.42f, metal = 0.5f, model = modelM)
-        setTransRot(7f, 3.68f, -26f, -elapsed * 10f, 0f, 1f, 0f)
-        drawLit(sc.clarifierArm2, tx.white, rough = 0.42f, metal = 0.5f, model = modelM)
+        setTransRot(7.5f, 3.74f, -38f, elapsed * 12f, 0f, 1f, 0f)
+        drawLit(sc.clarifierArm1, tx.white, tx.flatNormal, nStr = 0f, rough = 0.40f, metal = 0.54f, model = modelM)
+        setTransRot(7f, 3.74f, -26f, -elapsed * 10f, 0f, 1f, 0f)
+        drawLit(sc.clarifierArm2, tx.white, tx.flatNormal, nStr = 0f, rough = 0.40f, metal = 0.54f, model = modelM)
 
-        // Pumps: motor tint + spinning fan + beacon lamp + LEDs
+        // Pumps: motor tint + spinning fan + HDR beacon lamp + Sumur LEDs
         sc.pumpHandles.forEach { h ->
             val st = pumpStates[h.key] ?: PumpState()
             val run = st.isActiveRun
@@ -610,149 +806,151 @@ class WtpGlRenderer(
             val pulse = 0.5f + 0.5f * sin(elapsed * 7.5f)
             when {
                 trip -> {
-                    tmpRgb[0] = 0.92f; tmpRgb[1] = 0.20f; tmpRgb[2] = 0.22f
-                    tmpEm[0] = 0.72f * (0.4f + 0.6f * pulse); tmpEm[1] = 0.04f; tmpEm[2] = 0.04f
+                    tmpRgb[0] = 0.94f; tmpRgb[1] = 0.20f; tmpRgb[2] = 0.22f
+                    tmpEm[0] = 0.85f * (0.4f + 0.6f * pulse); tmpEm[1] = 0.04f; tmpEm[2] = 0.04f
                 }
                 run -> {
-                    tmpRgb[0] = 0.13f; tmpRgb[1] = 0.68f; tmpRgb[2] = 0.36f
-                    tmpEm[0] = 0.02f; tmpEm[1] = 0.26f; tmpEm[2] = 0.10f
+                    tmpRgb[0] = 0.14f; tmpRgb[1] = 0.72f; tmpRgb[2] = 0.38f
+                    tmpEm[0] = 0.02f; tmpEm[1] = 0.28f; tmpEm[2] = 0.10f
                 }
                 st.known -> {
                     tmpRgb[0] = 0.48f; tmpRgb[1] = 0.54f; tmpRgb[2] = 0.62f
                     tmpEm[0] = 0f; tmpEm[1] = 0f; tmpEm[2] = 0f
                 }
                 else -> {
-                    tmpRgb[0] = 0.58f; tmpRgb[1] = 0.63f; tmpRgb[2] = 0.70f
+                    tmpRgb[0] = 0.58f; tmpRgb[1] = 0.64f; tmpRgb[2] = 0.72f
                     tmpEm[0] = 0f; tmpEm[1] = 0f; tmpEm[2] = 0f
                 }
             }
-            drawLit(h.motorMesh, tx.white, rough = 0.36f, metal = 0.55f, tint = tmpRgb, emissive = tmpEm)
+            drawLit(h.motorMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.30f, metal = 0.62f, tint = tmpRgb, emissive = tmpEm)
 
-            val fm = h.fanMesh
-            val fp = h.fanPivot
+            val fm = h.fanMesh; val fp = h.fanPivot
             if (fm != null && fp != null) {
                 Matrix.setIdentityM(modelM, 0)
                 Matrix.translateM(modelM, 0, fp.x, fp.y, fp.z)
                 if (run) Matrix.rotateM(modelM, 0, elapsed * 540f, 1f, 0f, 0f)
-                drawLit(fm, tx.white, rough = 0.38f, metal = 0.6f, model = modelM)
+                drawLit(fm, tx.white, tx.flatNormal, nStr = 0f, rough = 0.32f, metal = 0.68f, model = modelM)
             }
 
-            // Status beacon sphere above motor / well
+            // HDR Beacon sphere
             Matrix.setIdentityM(modelM, 0)
             Matrix.translateM(modelM, 0, h.lampPos.x, h.lampPos.y, h.lampPos.z)
-            Matrix.scaleM(modelM, 0, 0.14f, 0.14f, 0.14f)
+            Matrix.scaleM(modelM, 0, 0.145f, 0.145f, 0.145f)
             when {
-                trip -> { tmpRgb[0] = 1f; tmpRgb[1] = 0.2f; tmpRgb[2] = 0.2f; tmpEm[0] = 1.4f * (0.35f + 0.65f * pulse); tmpEm[1] = 0.1f; tmpEm[2] = 0.1f }
-                run -> { tmpRgb[0] = 0.2f; tmpRgb[1] = 1f; tmpRgb[2] = 0.45f; tmpEm[0] = 0.1f; tmpEm[1] = 1.0f; tmpEm[2] = 0.35f }
+                trip -> { tmpRgb[0] = 1f; tmpRgb[1] = 0.22f; tmpRgb[2] = 0.22f; tmpEm[0] = 2.2f * (0.35f + 0.65f * pulse); tmpEm[1] = 0.14f; tmpEm[2] = 0.14f }
+                run -> { tmpRgb[0] = 0.2f; tmpRgb[1] = 1f; tmpRgb[2] = 0.48f; tmpEm[0] = 0.12f; tmpEm[1] = 1.65f; tmpEm[2] = 0.45f }
                 else -> { tmpRgb[0] = 0.55f; tmpRgb[1] = 0.6f; tmpRgb[2] = 0.66f; tmpEm[0] = 0f; tmpEm[1] = 0f; tmpEm[2] = 0f }
             }
-            drawLit(sc.unitSphere, tx.white, rough = 0.25f, metal = 0f, tint = tmpRgb, emissive = tmpEm, model = modelM)
+            drawLit(sc.unitSphere, tx.white, tx.flatNormal, nStr = 0f, rough = 0.2f, metal = 0f, tint = tmpRgb, emissive = tmpEm, model = modelM)
 
-            // Sumur panel green/red LEDs
             h.ledGreenPos?.let { p ->
                 Matrix.setIdentityM(modelM, 0)
                 Matrix.translateM(modelM, 0, p.x, p.y, p.z)
-                Matrix.scaleM(modelM, 0, 0.06f, 0.06f, 0.06f)
-                val g = if (run) 1.2f else 0.08f
+                Matrix.scaleM(modelM, 0, 0.065f, 0.065f, 0.065f)
+                val g = if (run) 1.85f else 0.08f
                 tmpRgb[0] = 0.12f; tmpRgb[1] = if (run) 1f else 0.28f; tmpRgb[2] = 0.2f
                 tmpEm[0] = 0f; tmpEm[1] = g; tmpEm[2] = g * 0.25f
-                drawLit(sc.unitSphere, tx.white, rough = 0.2f, metal = 0f, tint = tmpRgb, emissive = tmpEm, model = modelM)
+                drawLit(sc.unitSphere, tx.white, tx.flatNormal, nStr = 0f, rough = 0.2f, metal = 0f, tint = tmpRgb, emissive = tmpEm, model = modelM)
             }
             h.ledRedPos?.let { p ->
                 Matrix.setIdentityM(modelM, 0)
                 Matrix.translateM(modelM, 0, p.x, p.y, p.z)
-                Matrix.scaleM(modelM, 0, 0.06f, 0.06f, 0.06f)
-                val r = if (trip) 1.3f * (0.35f + 0.65f * pulse) else 0.08f
+                Matrix.scaleM(modelM, 0, 0.065f, 0.065f, 0.065f)
+                val r = if (trip) 2.0f * (0.35f + 0.65f * pulse) else 0.08f
                 tmpRgb[0] = if (trip) 1f else 0.32f; tmpRgb[1] = 0.12f; tmpRgb[2] = 0.12f
                 tmpEm[0] = r; tmpEm[1] = 0f; tmpEm[2] = 0f
-                drawLit(sc.unitSphere, tx.white, rough = 0.2f, metal = 0f, tint = tmpRgb, emissive = tmpEm, model = modelM)
+                drawLit(sc.unitSphere, tx.white, tx.flatNormal, nStr = 0f, rough = 0.2f, metal = 0f, tint = tmpRgb, emissive = tmpEm, model = modelM)
             }
         }
 
-        // PPLI Tank Truck + side decals + 4 wheels
+        // PPLI Tank Truck + side decal + spinning wheels
         setTruckMatrix(truckPose)
-        drawLit(sc.truckBody, tx.white, rough = 0.34f, metal = 0.5f, model = modelM)
-        drawLit(sc.truckDecal, tx.ppliSign, rough = 0.38f, metal = 0.1f, model = modelM)
-        val wheelOffsets = listOf(
-            Triple(1.52f, 0.39f, 0.72f), Triple(1.52f, 0.39f, -0.72f),
-            Triple(-1.15f, 0.39f, 0.72f), Triple(-1.15f, 0.39f, -0.72f)
-        )
-        wheelOffsets.forEach { (wx, wy, wz) ->
+        drawLit(sc.truckBody, tx.white, tx.flatNormal, nStr = 0f, rough = 0.26f, metal = 0.58f, model = modelM)
+        drawLit(sc.truckDecal, tx.ppliSign, tx.flatNormal, nStr = 0f, rough = 0.36f, metal = 0.1f, model = modelM)
+        listOf(
+            Triple(1.58f, 0.40f, 0.76f), Triple(1.58f, 0.40f, -0.76f),
+            Triple(-1.18f, 0.40f, 0.76f), Triple(-1.18f, 0.40f, -0.76f)
+        ).forEach { (wx, wy, wz) ->
             setTruckMatrix(truckPose)
             Matrix.translateM(modelM, 0, wx, wy, wz)
             Matrix.rotateM(modelM, 0, -truckWheelRot, 0f, 0f, 1f)
-            drawLit(sc.truckWheel, tx.white, rough = 0.85f, metal = 0.1f, model = modelM)
+            drawLit(sc.truckWheel, tx.white, tx.flatNormal, nStr = 0f, rough = 0.85f, metal = 0.12f, model = modelM)
         }
 
-        // Indonesian waving flag
+        // Dynamic GLSL Cloth Waving Indonesian Flag (Merah Putih)
         Matrix.setIdentityM(modelM, 0)
         Matrix.translateM(modelM, 0, -13.5f, 0f, -6f)
-        Matrix.rotateM(modelM, 0, flagYawDeg, 0f, 1f, 0f)
-        drawLit(sc.flagRedMesh, tx.white, rough = 0.82f, metal = 0f, model = modelM)
-        drawLit(sc.flagWhiteMesh, tx.white, rough = 0.82f, metal = 0f, model = modelM)
+        Matrix.rotateM(modelM, 0, 12f + sin(elapsed * 0.6f) * 8f, 0f, 1f, 0f)
+        drawLit(sc.flagRedMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.82f, metal = 0f, model = modelM, cloth = 1f)
+        drawLit(sc.flagWhiteMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.82f, metal = 0f, model = modelM, cloth = 1f)
 
-        // Birds soaring
-        for (i in 0 until 5) {
-            val ang = elapsed * (0.26f + i * 0.04f) + i * 1.3f
-            val rx = 18f + i * 4.5f
-            val rz = 16f + i * 3.5f
-            val bx = 2f + cos(ang) * rx
-            val bz = -14f + sin(ang) * rz
-            val by = 14f + sin(elapsed * 1.6f + i) * 1.4f + i * 0.9f
-            val yawDeg = (atan2(cos(ang) * rz, -sin(ang) * rx) * -180f / PI.toFloat())
+        // Birds soaring with flapping wings
+        for (i in 0 until 6) {
+            val ang = elapsed * (0.25f + i * 0.038f) + i * 1.15f
+            val rx = 18f + i * 4.5f; val rz = 16f + i * 3.5f
+            val bx = 2f + cos(ang) * rx; val bz = -14f + sin(ang) * rz
+            val by = 14.5f + sin(elapsed * 1.5f + i) * 1.4f + i * 0.85f
+            val yawDeg = atan2(cos(ang) * rz, -sin(ang) * rx) * -180f / PI.toFloat()
+            val flap = sin(elapsed * 7.8f + i * 1.4f) * 28f
+
             Matrix.setIdentityM(modelM, 0)
             Matrix.translateM(modelM, 0, bx, by, bz)
             Matrix.rotateM(modelM, 0, yawDeg, 0f, 1f, 0f)
-            Matrix.scaleM(modelM, 0, 1.0f, 0.8f + 0.3f * sin(elapsed * 8f + i), 1.0f)
-            drawLit(sc.birdMesh, tx.white, rough = 0.7f, metal = 0f, model = modelM)
+            drawLit(sc.birdBody, tx.white, tx.flatNormal, nStr = 0f, rough = 0.7f, metal = 0f, model = modelM)
+
+            Matrix.setIdentityM(modelM, 0)
+            Matrix.translateM(modelM, 0, bx, by, bz)
+            Matrix.rotateM(modelM, 0, yawDeg, 0f, 1f, 0f)
+            Matrix.rotateM(modelM, 0, flap, 1f, 0f, 0f)
+            drawLit(sc.birdWingL, tx.white, tx.flatNormal, nStr = 0f, rough = 0.7f, metal = 0f, model = modelM)
+
+            Matrix.setIdentityM(modelM, 0)
+            Matrix.translateM(modelM, 0, bx, by, bz)
+            Matrix.rotateM(modelM, 0, yawDeg, 0f, 1f, 0f)
+            Matrix.rotateM(modelM, 0, -flap, 1f, 0f, 0f)
+            drawLit(sc.birdWingR, tx.white, tx.flatNormal, nStr = 0f, rough = 0.7f, metal = 0f, model = modelM)
         }
 
-        // Ducks drifting gently on river
+        // Ducks & jumping fish in the river
         for (i in 0 until 3) {
             val dz = -22f + ((elapsed * 1.25f + i * 19f) % 52f)
             val dx = WtpSceneBuilder.riverCenterX(dz) + (i - 1) * 1.1f
-            val bob = sin(elapsed * 2.5f + i * 2f) * 0.04f
             Matrix.setIdentityM(modelM, 0)
-            Matrix.translateM(modelM, 0, dx, 0.08f + bob, dz)
+            Matrix.translateM(modelM, 0, dx, 0.09f + sin(elapsed * 2.5f + i * 2f) * 0.04f, dz)
             Matrix.rotateM(modelM, 0, -90f, 0f, 1f, 0f)
-            drawLit(sc.duckMesh, tx.white, rough = 0.7f, metal = 0f, model = modelM)
+            drawLit(sc.duckMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.7f, metal = 0f, model = modelM)
         }
-
-        // Fish swimming / leaping along the river
         sc.fishList.forEachIndexed { idx, f ->
             val zPos = -38f + ((f.baseZ + 38f + elapsed * f.speed * 1.8f) % 68f + 68f) % 68f
             val xPos = WtpSceneBuilder.riverCenterX(zPos) + f.offX * 0.72f
             val jumpCycle = sin(elapsed * 1.15f + f.phase)
-            val jumpY = if (jumpCycle > 0.86f) (jumpCycle - 0.86f) * 4.2f else -0.02f
+            val jumpY = if (jumpCycle > 0.85f) (jumpCycle - 0.85f) * 4.4f else -0.02f
             if (jumpY > -0.01f) {
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, xPos, 0.06f + jumpY, zPos)
+                Matrix.translateM(modelM, 0, xPos, 0.07f + jumpY, zPos)
                 Matrix.rotateM(modelM, 0, if (f.speed > 0) -90f else 90f, 0f, 1f, 0f)
                 Matrix.rotateM(modelM, 0, cos(elapsed * 4f + idx) * 28f, 0f, 0f, 1f)
                 Matrix.scaleM(modelM, 0, f.scale, f.scale, f.scale)
-                drawLit(sc.fishMesh, tx.white, rough = 0.25f, metal = 0.2f, model = modelM)
+                drawLit(sc.fishMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.22f, metal = 0.2f, model = modelM)
             }
         }
 
-        // Patrolling workers
-        drawPatrolWorker(sc.workerBody, tx.white, workerPathA, (elapsed * 0.045f) % 1f, 0f)
-        drawPatrolWorker(sc.workerBody, tx.white, workerPathB, (elapsed * 0.040f + 0.5f) % 1f, 2f)
-
-        // Active shift operator near the active area
+        // Patrolling workers & active shift operator
+        drawPatrolWorker(sc.workerBody, tx.white, tx.flatNormal, workerPathA, (elapsed * 0.045f) % 1f, 0f)
+        drawPatrolWorker(sc.workerBody, tx.white, tx.flatNormal, workerPathB, (elapsed * 0.040f + 0.5f) % 1f, 2f)
         val opPos = computeOperatorPosition()
         val opMesh = if (activeArea == Area.WWT) sc.opBodyWwt else sc.opBodyUtl
         Matrix.setIdentityM(modelM, 0)
         Matrix.translateM(modelM, 0, opPos.x, opPos.y + abs(sin(elapsed * 4.8f)) * 0.06f, opPos.z)
         Matrix.rotateM(modelM, 0, opPos.yawDeg, 0f, 1f, 0f)
-        drawLit(opMesh, tx.white, rough = 0.72f, metal = 0f, model = modelM)
+        drawLit(opMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.72f, metal = 0f, model = modelM)
 
-        // Pipes (opaque if !xrayPipes)
         if (!xrayPipes) {
-            drawLit(sc.pipesWater, tx.white, rough = 0.36f, metal = 0.45f)
-            drawLit(sc.pipesWaste, tx.white, rough = 0.42f, metal = 0.40f)
+            drawLit(sc.pipesWater, tx.steelPlate.albedo, tx.steelPlate.normal, nStr = 0.35f, rough = 0.28f, metal = 0.55f)
+            drawLit(sc.pipesWaste, tx.steelPlate.albedo, tx.steelPlate.normal, nStr = 0.35f, rough = 0.36f, metal = 0.45f)
         }
 
-        // ---------------- SKY DOME (GL_LEQUAL, drawn after opaque) ----------------
+        // ---------------- SKY DOME ----------------
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
         GLES30.glDepthMask(false)
         GLES30.glUseProgram(skyProg)
@@ -769,137 +967,218 @@ class WtpGlRenderer(
         GLES30.glUniform1f(kMoonAmt, env.moonAmt)
         GLES30.glUniform1f(kStarsAmt, env.starsAmt)
         GLES30.glUniform1f(kGlowAmt, env.glowAmt)
+        GLES30.glUniform1f(kExposure, env.exposure)
+        GLES30.glUniform1f(kHdrMode, if (useHdr) 1f else 0f)
         GLES30.glUniform1f(kTime, elapsed)
         sc.skyDome.draw()
         GLES30.glDepthFunc(GLES30.GL_LESS)
 
-        // ---------------- TRANSPARENT PASS (Water, Foam, X-ray Pipes, Ghosts) ----------------
+        // ---------------- TRANSPARENT PASS (Animated Normal Water, Foam, Steam, Ghosts) ----------------
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDepthMask(false)
 
         GLES30.glUseProgram(litProg)
         GLES30.glUniform2f(lUvOff, 0f, -elapsed * 0.28f)
-        drawLit(sc.riverWater, tx.waterRipple, rough = 0.12f, metal = 0.18f, alpha = 0.88f, uvOffsetSet = true)
+        drawLit(sc.riverWater, tx.white, tx.waterNormal, nStr = 1.0f, rough = 0.08f, metal = 0.12f, alpha = 0.88f, isWater = 1f, uvOffsetSet = true)
         GLES30.glUniform2f(lUvOff, elapsed * 0.04f, -elapsed * 0.36f)
-        drawLit(sc.riverFoam, tx.foam, rough = 0.7f, metal = 0f, alpha = 0.65f, uvOffsetSet = true)
-        GLES30.glUniform2f(lUvOff, elapsed * 0.08f, elapsed * 0.06f)
-        drawLit(sc.basinWater, tx.waterRipple, rough = 0.18f, metal = 0.10f, alpha = 0.84f, uvOffsetSet = true)
+        drawLit(sc.riverFoam, tx.foam, tx.flatNormal, nStr = 0f, rough = 0.7f, metal = 0f, alpha = 0.65f, uvOffsetSet = true)
+        GLES30.glUniform2f(lUvOff, elapsed * 0.06f, elapsed * 0.05f)
+        drawLit(sc.basinWater, tx.white, tx.waterNormal, nStr = 0.8f, rough = 0.10f, metal = 0.10f, alpha = 0.84f, isWater = 1f, uvOffsetSet = true)
         GLES30.glUniform2f(lUvOff, 0f, 0f)
-        drawLit(sc.outfallJet, tx.white, rough = 0.25f, metal = 0f, alpha = 0.76f)
+        drawLit(sc.outfallJet, tx.white, tx.flatNormal, nStr = 0f, rough = 0.25f, metal = 0f, alpha = 0.78f)
 
         if (xrayPipes) {
-            drawLit(sc.pipesWater, tx.white, rough = 0.3f, metal = 0.3f, alpha = 0.34f)
-            drawLit(sc.pipesWaste, tx.white, rough = 0.3f, metal = 0.3f, alpha = 0.34f)
+            drawLit(sc.pipesWater, tx.white, tx.flatNormal, nStr = 0f, rough = 0.3f, metal = 0.3f, alpha = 0.32f)
+            drawLit(sc.pipesWaste, tx.white, tx.flatNormal, nStr = 0f, rough = 0.3f, metal = 0.3f, alpha = 0.32f)
         }
 
-        // Subtle ghostly silhouettes drifting near the river late at night
         if (nightK > 0.72f) {
-            val gAlpha = ((nightK - 0.72f) / 0.28f) * 0.34f
+            val gAlpha = ((nightK - 0.72f) / 0.28f) * 0.30f
             for (i in 0 until 2) {
                 val gx = WtpSceneBuilder.riverCenterX(-18f + i * 24f) + 5.8f + sin(elapsed * 0.6f + i * 3f) * 1.4f
                 val gz = -18f + i * 24f + cos(elapsed * 0.5f + i) * 1.8f
-                val gy = 0.2f + sin(elapsed * 1.8f + i) * 0.25f
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, gx, gy, gz)
+                Matrix.translateM(modelM, 0, gx, 0.2f + sin(elapsed * 1.8f + i) * 0.25f, gz)
                 tmpEm[0] = 0.65f; tmpEm[1] = 0.9f; tmpEm[2] = 1.0f
-                drawLit(sc.ghostMesh, tx.white, rough = 0.5f, metal = 0f, alpha = gAlpha, emissive = tmpEm, model = modelM)
+                drawLit(sc.ghostMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.5f, metal = 0f, alpha = gAlpha, emissive = tmpEm, model = modelM)
             }
         }
 
-        // ---------------- ADDITIVE VFX PASS (Lamp pools, Bubbles, Flow Pulses, Rings) ----------------
-        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
+        // Indofood chimney rising steam puffs (camera-facing billboards!)
         GLES30.glUseProgram(unlitProg)
         GLES30.glUniformMatrix4fv(uViewProj, 1, false, viewProjM, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glUniform1i(uTex, 0)
+        tmpRgb[0] = 0.92f * (0.45f + 0.55f * (1f - nightK))
+        tmpRgb[1] = 0.94f * (0.45f + 0.55f * (1f - nightK))
+        tmpRgb[2] = 0.98f * (0.50f + 0.50f * (1f - nightK))
+        val billYawDeg = atan2(eyeX - sc.chimneyTop.x, eyeZ - sc.chimneyTop.z) * 180f / PI.toFloat()
+        for (i in 0 until 8) {
+            val ph = (elapsed * 0.22f + i / 8f) % 1f
+            val sx = sc.chimneyTop.x + ph * 3.8f + sin(elapsed * 1.1f + i) * 0.35f
+            val sy = sc.chimneyTop.y + ph * 6.5f
+            val sz = sc.chimneyTop.z + ph * 1.4f
+            val scale = 0.65f + ph * 2.4f
+            val alpha = sin(ph * PI.toFloat()) * 0.42f
+            Matrix.setIdentityM(modelM, 0)
+            Matrix.translateM(modelM, 0, sx, sy, sz)
+            Matrix.rotateM(modelM, 0, billYawDeg, 0f, 1f, 0f)
+            Matrix.scaleM(modelM, 0, scale, scale, 1f)
+            drawUnlit(sc.unitBillboard, tx.smokePuff, tmpRgb, alpha, modelM)
+        }
 
-        // Night warm lamp halos & ground pools
+        // ---------------- ADDITIVE HDR VFX PASS ----------------
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
+
         if (nightK > 0.22f) {
             val k = smoothstep(0.22f, 0.8f, nightK)
             tmpRgb[0] = 1.0f; tmpRgb[1] = 0.82f; tmpRgb[2] = 0.50f
             sc.lampPositions.forEach { lp ->
-                // Ground warm pool
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, lp.x + 0.35f, 0.08f, lp.z)
-                Matrix.scaleM(modelM, 0, 8.8f, 1f, 8.8f)
-                drawUnlit(sc.unitQuad, tx.glowRadial, tmpRgb, 0.42f * k, modelM)
-                // Bulb glow halo
+                Matrix.translateM(modelM, 0, lp.x + 0.62f, 0.08f, lp.z)
+                Matrix.scaleM(modelM, 0, 9.6f, 1f, 9.6f)
+                drawUnlit(sc.unitQuad, tx.glowRadial, tmpRgb, 0.44f * k, modelM)
+
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, lp.x + 0.35f, 4.22f, lp.z)
-                Matrix.scaleM(modelM, 0, 1.35f, 0.65f, 1.35f)
-                drawUnlit(sc.unitSphere, tx.glowRadial, tmpRgb, 0.45f * k, modelM)
+                Matrix.translateM(modelM, 0, lp.x + 0.62f, 4.62f, lp.z)
+                Matrix.scaleM(modelM, 0, 1.55f, 0.72f, 1.55f)
+                drawUnlit(sc.unitSphere, tx.glowRadial, tmpRgb, 0.55f * k, modelM)
             }
+            // PPLI Truck warm headlight ground beam ahead of truck cab
+            val radYaw = truckPose.yawDeg * PI.toFloat() / 180f
+            val fwdX = cos(radYaw)
+            val fwdZ = -sin(radYaw)
+            tmpRgb[0] = 1.0f; tmpRgb[1] = 0.94f; tmpRgb[2] = 0.72f
+            Matrix.setIdentityM(modelM, 0)
+            Matrix.translateM(modelM, 0, truckPose.x + fwdX * 5.2f, 0.09f, truckPose.z + fwdZ * 5.2f)
+            Matrix.scaleM(modelM, 0, 6.2f, 1f, 6.2f)
+            drawUnlit(sc.unitQuad, tx.glowRadial, tmpRgb, 0.52f * k, modelM)
         }
 
-        // Aeration basin bubbling rings
+        // Aeration bubbles & outfall ripples
         tmpRgb[0] = 0.78f; tmpRgb[1] = 0.94f; tmpRgb[2] = 1.0f
         sc.aerationBubbles.forEachIndexed { idx, b ->
-            val phase = (elapsed * 1.1f + idx * 0.27f) % 1f
-            val r = 0.14f + phase * 0.42f
+            val ph = (elapsed * 1.1f + idx * 0.27f) % 1f
+            val r = 0.14f + ph * 0.42f
             Matrix.setIdentityM(modelM, 0)
             Matrix.translateM(modelM, 0, b.x, b.y, b.z)
             Matrix.scaleM(modelM, 0, r, 1f, r)
-            drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - phase) * 0.46f, modelM)
+            drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - ph) * 0.48f, modelM)
         }
-
-        // River outfall ripple rings
         for (i in 0 until 3) {
             val ph = (elapsed * 0.55f + i * 0.33f) % 1f
-            val scR = 0.7f + ph * 4.2f
+            val scR = 0.7f + ph * 4.4f
             Matrix.setIdentityM(modelM, 0)
-            Matrix.translateM(modelM, 0, sc.riverOutfallX, 0.09f, sc.riverOutfallZ)
+            Matrix.translateM(modelM, 0, sc.riverOutfallX, 0.10f, sc.riverOutfallZ)
             Matrix.scaleM(modelM, 0, scR, 1f, scR)
-            drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - ph) * 0.52f, modelM)
+            drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - ph) * 0.56f, modelM)
         }
 
-        // Active pipe flow glowing cores + traveling beads
-        val coreAlpha = 0.28f + 0.22f * sin(elapsed * 4.8f)
+        // Active pipe flow cores + traveling beads
+        val coreAlpha = 0.30f + 0.22f * sin(elapsed * 4.8f)
         sc.flows.forEachIndexed { idx, fl ->
             if (!fl.activeFn()) return@forEachIndexed
-            tmpRgb[0] = 0.25f; tmpRgb[1] = 0.80f; tmpRgb[2] = 1.0f
+            tmpRgb[0] = 0.25f; tmpRgb[1] = 0.84f; tmpRgb[2] = 1.0f
             Matrix.setIdentityM(modelM, 0)
             drawUnlit(fl.coreMesh, tx.white, tmpRgb, coreAlpha, modelM)
-
-            val beadCount = max(1, (fl.totalLen / 3.8f).toInt())
-            tmpRgb[0] = 0.72f; tmpRgb[1] = 0.96f; tmpRgb[2] = 1.0f
+            val beadCount = max(1, (fl.totalLen / 3.6f).toInt())
+            tmpRgb[0] = 0.76f; tmpRgb[1] = 0.96f; tmpRgb[2] = 1.0f
             for (b in 0 until beadCount) {
-                val u = (elapsed * 0.38f + b.toFloat() / beadCount + idx * 0.13f) % 1f
+                val u = (elapsed * 0.40f + b.toFloat() / beadCount + idx * 0.13f) % 1f
                 val p = sampleFlowPoint(fl, u)
                 Matrix.setIdentityM(modelM, 0)
                 Matrix.translateM(modelM, 0, p.x, p.y, p.z)
                 Matrix.scaleM(modelM, 0, 0.20f, 0.20f, 0.20f)
-                drawUnlit(sc.unitSphere, tx.white, tmpRgb, 0.82f, modelM)
+                drawUnlit(sc.unitSphere, tx.white, tmpRgb, 0.85f, modelM)
             }
         }
 
-        // Selected pump pulsing golden ring
         selectedPumpKey?.let { key ->
             sc.pumpHandles.firstOrNull { it.key == key }?.let { h ->
                 val s = 0.92f + 0.16f * sin(elapsed * 5.2f)
-                tmpRgb[0] = 1.0f; tmpRgb[1] = 0.76f; tmpRgb[2] = 0.12f
+                tmpRgb[0] = 1.0f; tmpRgb[1] = 0.78f; tmpRgb[2] = 0.12f
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, h.focus.x, 0.12f, h.focus.z)
+                Matrix.translateM(modelM, 0, h.focus.x, 0.14f, h.focus.z)
                 Matrix.scaleM(modelM, 0, s, 1f, s)
-                drawUnlit(sc.selRingMesh, tx.white, tmpRgb, 0.85f, modelM)
+                drawUnlit(sc.selRingMesh, tx.white, tmpRgb, 0.88f, modelM)
             }
         }
 
-        // Selected zone highlight pad
         selectedZoneId?.let { zid ->
             PlantZones3D.forArea(activeArea).firstOrNull { it.id == zid }?.let { z ->
                 val col = colorHex(z.colorRgb)
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, z.cx, 0.14f, z.cz)
+                Matrix.translateM(modelM, 0, z.cx, 0.15f, z.cz)
                 Matrix.scaleM(modelM, 0, z.w + 0.6f, 1f, z.d + 0.6f)
-                drawUnlit(sc.unitQuad, tx.white, col, 0.18f + 0.08f * sin(elapsed * 4f), modelM)
+                drawUnlit(sc.unitQuad, tx.white, col, 0.20f + 0.08f * sin(elapsed * 4f), modelM)
             }
         }
 
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glDepthMask(true)
 
-        // ---------------- PROJECT SCREEN-SPACE LABELS (throttled ~20 Hz) ----------------
+        // ---------------- PASS 3: MSAA RESOLVE + HDR BLOOM + ACES COMPOSITE ----------------
+        if (useHdr) {
+            // Resolve 4x MSAA renderbuffer -> single-sample HDR texture
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, msaaFbo)
+            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, resolveFbo)
+            GLES30.glBlitFramebuffer(0, 0, viewW, viewH, 0, 0, viewW, viewH, GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_NEAREST)
+
+            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+            GLES30.glBindVertexArray(quadVao)
+
+            // 1. Bright-pass extract into bloomFbo[0]
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFbo[0])
+            GLES30.glViewport(0, 0, bloomW, bloomH)
+            GLES30.glUseProgram(brightProg)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, resolveTex)
+            GLES30.glUniform1i(bScene, 0)
+            GLES30.glUniform1f(bThresh, 1.05f - nightK * 0.22f)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+            // 2. Separable Gaussian blur ping-pong (2 smooth passes)
+            GLES30.glUseProgram(blurProg)
+            GLES30.glUniform1i(gInput, 0)
+            val dx = 1f / bloomW
+            val dy = 1f / bloomH
+            repeat(2) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFbo[1])
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTex[0])
+                GLES30.glUniform2f(gDir, dx * 1.4f, 0f)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFbo[0])
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTex[1])
+                GLES30.glUniform2f(gDir, 0f, dy * 1.4f)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            }
+
+            // 3. Final ACES composite + vignette to screen
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, viewW, viewH)
+            GLES30.glUseProgram(compProg)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, resolveTex)
+            GLES30.glUniform1i(cScene, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTex[0])
+            GLES30.glUniform1i(cBloom, 1)
+            GLES30.glUniform1f(cBloomStr, if (qualityMode == QualityMode.ULTRA) 0.44f else 0.30f)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+            GLES30.glBindVertexArray(0)
+            GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        }
+
+        if (!firstFrameNotified) {
+            firstFrameNotified = true
+            onFirstFrameReady()
+        }
+
+        // ---------------- PROJECT SCREEN-SPACE LABELS ----------------
         val vpSig = camAz + camPol + camR + camTx + camTz + (if (showLabels) 100f else 0f)
         if (nowSys - lastLabelPushMs > 55L || abs(vpSig - lastVpPushSig) > 0.002f) {
             lastLabelPushMs = nowSys
@@ -914,8 +1193,6 @@ class WtpGlRenderer(
             return
         }
         val list = ArrayList<ScreenLabel>(28)
-
-        // 1. Selected pump badge (highest priority)
         selectedPumpKey?.let { key ->
             val h = sc.pumpHandles.firstOrNull { it.key == key }
             if (h != null) {
@@ -932,37 +1209,13 @@ class WtpGlRenderer(
                         st.isActiveRun -> 0xE615803D
                         else -> 0xE6475569
                     }
-                    list.add(
-                        ScreenLabel(
-                            id = "sel_$key",
-                            text = key,
-                            subText = statusText,
-                            x = sx, y = sy,
-                            bgArgb = bg, fgArgb = 0xFFFFFFFF,
-                            kind = ScreenLabelKind.SELECTED_PUMP,
-                            priority = 100,
-                            pumpKey = key
-                        )
-                    )
+                    list.add(ScreenLabel("sel_$key", key, statusText, sx, sy, bg, 0xFFFFFFFF, ScreenLabelKind.SELECTED_PUMP, 100, pumpKey = key))
                 }
             }
         }
-
-        // 2. Active shift operator badge
         project(opPos.x, opPos.y + 2.35f, opPos.z)?.let { (sx, sy) ->
-            list.add(
-                ScreenLabel(
-                    id = "op_active",
-                    text = dutyName,
-                    x = sx, y = sy,
-                    bgArgb = dutyColorHex, fgArgb = 0xFFFFFFFF,
-                    kind = ScreenLabelKind.OPERATOR,
-                    priority = 90
-                )
-            )
+            list.add(ScreenLabel("op_active", dutyName, "", sx, sy, dutyColorHex, 0xFFFFFFFF, ScreenLabelKind.OPERATOR, 90))
         }
-
-        // 3. Pumps for active area
         val areaKeys = if (activeArea == Area.WWT) {
             setOf("INF1", "INF2", "PIT1", "PIT2", "SEC1", "SEC2")
         } else {
@@ -977,40 +1230,15 @@ class WtpGlRenderer(
                     st.isActiveRun -> 0xFF22C55E
                     else -> 0xFF94A3B8
                 }
-                list.add(
-                    ScreenLabel(
-                        id = "p_${h.key}",
-                        text = h.key,
-                        x = sx, y = sy,
-                        bgArgb = if (st.isActiveTrip) 0xE6B91C1C else 0xD90F172A,
-                        fgArgb = 0xFFFFFFFF,
-                        kind = ScreenLabelKind.PUMP,
-                        priority = if (st.isActiveTrip) 88 else 70,
-                        pumpKey = h.key,
-                        dotArgb = dot
-                    )
-                )
+                list.add(ScreenLabel("p_${h.key}", h.key, "", sx, sy, if (st.isActiveTrip) 0xE6B91C1C else 0xD90F172A, 0xFFFFFFFF, ScreenLabelKind.PUMP, if (st.isActiveTrip) 88 else 70, pumpKey = h.key, dotArgb = dot))
             }
         }
-
-        // 4. Facility landmark labels
         sc.labelAnchors.forEach { la ->
             if (la.areaOnly != null && la.areaOnly != activeArea) return@forEach
             project(la.pos.x, la.pos.y, la.pos.z)?.let { (sx, sy) ->
-                list.add(
-                    ScreenLabel(
-                        id = la.id,
-                        text = la.text,
-                        x = sx, y = sy,
-                        bgArgb = (0xD9000000L or (la.bgHex.toLong() and 0xFFFFFFL)),
-                        fgArgb = (0xFF000000L or (la.fgHex.toLong() and 0xFFFFFFL)),
-                        kind = ScreenLabelKind.FACILITY,
-                        priority = if (la.id == "l_river" || la.id == "l_indofood") 55 else 45
-                    )
-                )
+                list.add(ScreenLabel(la.id, la.text, "", sx, sy, (0xD9000000L or (la.bgHex.toLong() and 0xFFFFFFL)), (0xFF000000L or (la.fgHex.toLong() and 0xFFFFFFL)), ScreenLabelKind.FACILITY, if (la.id == "l_river" || la.id == "l_indofood") 55 else 45))
             }
         }
-
         onLabelsUpdated(list)
     }
 
@@ -1022,9 +1250,7 @@ class WtpGlRenderer(
         val ndcX = outVec[0] / w
         val ndcY = outVec[1] / w
         if (ndcX < -1.05f || ndcX > 1.05f || ndcY < -1.05f || ndcY > 1.05f) return null
-        val sx = (ndcX * 0.5f + 0.5f) * viewW
-        val sy = (1f - (ndcY * 0.5f + 0.5f)) * viewH
-        return sx to sy
+        return ((ndcX * 0.5f + 0.5f) * viewW) to ((1f - (ndcY * 0.5f + 0.5f)) * viewH)
     }
 
     private fun isOn(key: String): Boolean = pumpStates[key]?.isActiveRun == true
@@ -1043,12 +1269,19 @@ class WtpGlRenderer(
     private fun drawLit(
         mesh: GlMesh,
         texId: Int,
+        normalId: Int,
+        nStr: Float,
         rough: Float,
         metal: Float,
         tint: FloatArray = whiteRgb,
         emissive: FloatArray = blackRgb,
         alpha: Float = 1f,
         wind: Float = 0f,
+        cloth: Float = 0f,
+        macro: Float = 0f,
+        isWater: Float = 0f,
+        subsurf: Float = 0f,
+        ao: Float = 0f,
         model: FloatArray? = null,
         uvOffsetSet: Boolean = false
     ) {
@@ -1058,26 +1291,27 @@ class WtpGlRenderer(
         } else {
             GLES30.glUniformMatrix4fv(lModel, 1, false, model, 0)
         }
-        if (!uvOffsetSet) {
-            GLES30.glUniform2f(lUvOff, 0f, 0f)
-        }
+        if (!uvOffsetSet) GLES30.glUniform2f(lUvOff, 0f, 0f)
         GLES30.glUniform1f(lWind, wind)
+        GLES30.glUniform1f(lCloth, cloth)
+        GLES30.glUniform1f(lNormalStr, nStr)
         GLES30.glUniform1f(lRough, rough)
         GLES30.glUniform1f(lMetal, metal)
+        GLES30.glUniform1f(lMacro, macro)
+        GLES30.glUniform1f(lWater, isWater)
+        GLES30.glUniform1f(lSubsurf, subsurf)
+        GLES30.glUniform1f(lContactAO, ao)
         GLES30.glUniform3fv(lTint, 1, tint, 0)
         GLES30.glUniform3fv(lEmissive, 1, emissive, 0)
         GLES30.glUniform1f(lAlpha, alpha)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, normalId)
         mesh.draw()
     }
 
-    private fun drawUnlit(
-        mesh: GlMesh,
-        texId: Int,
-        tint: FloatArray,
-        alpha: Float,
-        model: FloatArray
-    ) {
+    private fun drawUnlit(mesh: GlMesh, texId: Int, tint: FloatArray, alpha: Float, model: FloatArray) {
         GLES30.glUniformMatrix4fv(uModel, 1, false, model, 0)
         GLES30.glUniform3fv(uTint, 1, tint, 0)
         GLES30.glUniform1f(uAlpha, alpha)
@@ -1097,13 +1331,12 @@ class WtpGlRenderer(
         Matrix.rotateM(modelM, 0, pose.yawDeg, 0f, 1f, 0f)
     }
 
-    private fun drawPatrolWorker(mesh: GlMesh, texId: Int, path: List<Vec3f>, u: Float, phase: Float) {
+    private fun drawPatrolWorker(mesh: GlMesh, texId: Int, normalId: Int, path: List<Vec3f>, u: Float, phase: Float) {
         val pose = sampleLoop(path, u)
-        val bob = abs(sin(elapsed * 5.2f + phase)) * 0.07f
         Matrix.setIdentityM(modelM, 0)
-        Matrix.translateM(modelM, 0, pose.x, pose.y + bob, pose.z)
+        Matrix.translateM(modelM, 0, pose.x, pose.y + abs(sin(elapsed * 5.2f + phase)) * 0.07f, pose.z)
         Matrix.rotateM(modelM, 0, pose.yawDeg, 0f, 1f, 0f)
-        drawLit(mesh, texId, rough = 0.72f, metal = 0f, model = modelM)
+        drawLit(mesh, texId, normalId, nStr = 0f, rough = 0.72f, metal = 0f, model = modelM)
     }
 
     private data class WorkerPose(val x: Float, val y: Float, val z: Float, val yawDeg: Float)
@@ -1114,13 +1347,13 @@ class WtpGlRenderer(
         val idx = scaled.toInt() % n
         val next = (idx + 1) % n
         val f = scaled - scaled.toInt()
-        val a = pts[idx]
-        val b = pts[next]
-        val x = a.x + (b.x - a.x) * f
-        val y = a.y + (b.y - a.y) * f
-        val z = a.z + (b.z - a.z) * f
-        val yawDeg = atan2(-(b.z - a.z), b.x - a.x) * 180f / PI.toFloat()
-        return WorkerPose(x, y, z, yawDeg)
+        val a = pts[idx]; val b = pts[next]
+        return WorkerPose(
+            a.x + (b.x - a.x) * f,
+            a.y + (b.y - a.y) * f,
+            a.z + (b.z - a.z) * f,
+            atan2(-(b.z - a.z), b.x - a.x) * 180f / PI.toFloat()
+        )
     }
 
     private fun computeOperatorPosition(): WorkerPose {
@@ -1135,11 +1368,9 @@ class WtpGlRenderer(
     private fun sampleFlowPoint(fl: FlowSegment, u: Float): Vec3f {
         val dist = u.coerceIn(0f, 1f) * fl.totalLen
         for (i in 0 until fl.pts.size - 1) {
-            val d0 = fl.cumLen[i]
-            val d1 = fl.cumLen[i + 1]
+            val d0 = fl.cumLen[i]; val d1 = fl.cumLen[i + 1]
             if (dist <= d1 || i == fl.pts.size - 2) {
-                val segLen = max(0.0001f, d1 - d0)
-                val f = ((dist - d0) / segLen).coerceIn(0f, 1f)
+                val f = ((dist - d0) / max(0.0001f, d1 - d0)).coerceIn(0f, 1f)
                 return Vec3f.lerp(fl.pts[i], fl.pts[i + 1], f)
             }
         }
@@ -1149,7 +1380,7 @@ class WtpGlRenderer(
     private fun resolveHour(): Float = when (todMode) {
         TodMode.PAGI -> 8.5f
         TodMode.SIANG -> 13.0f
-        TodMode.SORE -> 17.5f
+        TodMode.SORE -> 17.4f
         TodMode.MALAM -> 21.5f
         TodMode.AUTO -> {
             val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
@@ -1189,105 +1420,92 @@ class WtpGlRenderer(
             else -> "Sore"
         }
 
-        // Sun & moon orbital directions
         val sunAngle = ((t - 6f) / 12f) * PI.toFloat()
         sunDir[0] = -cos(sunAngle) * 0.85f
-        sunDir[1] = sin(sunAngle).coerceAtLeast(-0.3f)
+        sunDir[1] = sunDirY(sin(sunAngle))
         sunDir[2] = 0.42f
         norm3(sunDir)
 
         val moonAngle = ((t - 18f) / 12f) * PI.toFloat()
         moonDir[0] = -cos(moonAngle) * 0.72f
-        moonDir[1] = max(0.28f, sin(moonAngle))
+        moonDir[1] = max(0.30f, sin(moonAngle))
         moonDir[2] = -0.38f
         norm3(moonDir)
 
         if (nightK < 0.55f) {
-            lightDir[0] = sunDir[0]
-            lightDir[1] = max(0.28f, sunDir[1])
-            lightDir[2] = sunDir[2]
+            lightDir[0] = sunDir[0]; lightDir[1] = max(0.28f, sunDir[1]); lightDir[2] = sunDir[2]
         } else {
-            lightDir[0] = moonDir[0]
-            lightDir[1] = max(0.36f, moonDir[1])
-            lightDir[2] = moonDir[2]
+            lightDir[0] = moonDir[0]; lightDir[1] = max(0.38f, moonDir[1]); lightDir[2] = moonDir[2]
         }
         norm3(lightDir)
 
-        // Atmospheric colors blended smoothly between night, golden hour, and crisp midday
-        mix3(zenCol, 0x0A1530, 0x2E74C8, dayK)
-        blend3Hex(zenCol, 0x4D4D88, goldenK * 0.55f)
+        mix3(zenCol, 0x0A1530, 0x266BC4, dayK)
+        blend3Hex(zenCol, 0x4E4A84, goldenK * 0.56f)
 
-        mix3(horCol, 0x162442, 0xB8D6F0, dayK)
-        blend3Hex(horCol, 0xF29F67, goldenK * 0.68f)
+        mix3(horCol, 0x162442, 0xBBD7F2, dayK)
+        blend3Hex(horCol, 0xF59F62, goldenK * 0.72f)
 
         mix3(gndCol, 0x0B1018, 0x4C5C48, dayK)
-        mix3(cloudCol, 0x243350, 0xF6F8FC, dayK)
-        blend3Hex(cloudCol, 0xFFD2A6, goldenK * 0.62f)
+        mix3(cloudCol, 0x243350, 0xF8FAFE, dayK)
+        blend3Hex(cloudCol, 0xFFD0A0, goldenK * 0.65f)
 
-        mix3(fogCol, 0x142038, 0xB8D4EC, dayK)
-        blend3Hex(fogCol, 0xE6A078, goldenK * 0.52f)
+        mix3(fogCol, 0x142038, 0xBBD6EE, dayK)
+        blend3Hex(fogCol, 0xEBA072, goldenK * 0.55f)
 
-        mix3(sunCol, 0xFFD0A0, 0xFFF7E4, dayK)
-        blend3Hex(sunCol, 0xFF9E58, goldenK * 0.7f)
+        mix3(sunCol, 0xFFD0A0, 0xFFF8E6, dayK)
+        blend3Hex(sunCol, 0xFF9C52, goldenK * 0.74f)
 
-        mix3(lightCol, 0x8BA8E0, 0xFFF4DC, dayK)
-        blend3Hex(lightCol, 0xFFB072, goldenK * 0.65f)
+        mix3(sunGlowCol, 0x526EA0, 0xFFE6C0, dayK)
+        blend3Hex(sunGlowCol, 0xFFAA60, goldenK * 0.8f)
 
-        mix3(hemiSkyCol, 0x3A5488, 0xA8D4FF, dayK)
-        mix3(hemiGndCol, 0x1E2630, 0x5C6848, dayK)
+        mix3(lightCol, 0x8BA8E0, 0xFFF5DE, dayK)
+        blend3Hex(lightCol, 0xFFB072, goldenK * 0.68f)
+
+        mix3(hemiSkyCol, 0x3C568C, 0xAAD6FF, dayK)
+        mix3(hemiGndCol, 0x202A34, 0x62704E, dayK)
 
         return EnvParams(
             label = label,
             nightK = nightK,
-            lightInt = 0.62f + dayK * 1.48f - goldenK * 0.15f,
-            hemiInt = 0.42f + dayK * 0.36f,
-            exposure = 1.08f + nightK * 0.22f,
+            lightInt = 0.72f + dayK * 2.15f - goldenK * 0.18f,
+            hemiInt = 0.52f + dayK * 0.44f,
+            exposure = 1.06f + nightK * 0.24f,
             sunAmt = smoothstep(-0.08f, 0.22f, sunDir[1]),
             moonAmt = smoothstep(0.18f, 0.7f, nightK),
             starsAmt = smoothstep(0.32f, 0.9f, nightK),
-            glowAmt = 0.3f + goldenK * 0.7f
+            glowAmt = 0.35f + goldenK * 0.75f
         )
     }
 
+    private fun sunDirY(s: Float): Float = s.coerceAtLeast(-0.3f)
+
     private fun mix3(out: FloatArray, aHex: Int, bHex: Int, t: Float) {
         val k = t.coerceIn(0f, 1f)
-        val ar = ((aHex shr 16) and 0xFF) / 255f
-        val ag = ((aHex shr 8) and 0xFF) / 255f
-        val ab = (aHex and 0xFF) / 255f
-        val br = ((bHex shr 16) and 0xFF) / 255f
-        val bg = ((bHex shr 8) and 0xFF) / 255f
-        val bb = (bHex and 0xFF) / 255f
-        out[0] = ar + (br - ar) * k
-        out[1] = ag + (bg - ag) * k
-        out[2] = ab + (bb - ab) * k
+        val ar = ((aHex shr 16) and 0xFF) / 255f; val ag = ((aHex shr 8) and 0xFF) / 255f; val ab = (aHex and 0xFF) / 255f
+        val br = ((bHex shr 16) and 0xFF) / 255f; val bg = ((bHex shr 8) and 0xFF) / 255f; val bb = (bHex and 0xFF) / 255f
+        out[0] = ar + (br - ar) * k; out[1] = ag + (bg - ag) * k; out[2] = ab + (bb - ab) * k
     }
 
     private fun blend3Hex(out: FloatArray, hex: Int, t: Float) {
         val k = t.coerceIn(0f, 1f)
-        val r = ((hex shr 16) and 0xFF) / 255f
-        val g = ((hex shr 8) and 0xFF) / 255f
-        val b = (hex and 0xFF) / 255f
-        out[0] = out[0] + (r - out[0]) * k
-        out[1] = out[1] + (g - out[1]) * k
-        out[2] = out[2] + (b - out[2]) * k
+        val r = ((hex shr 16) and 0xFF) / 255f; val g = ((hex shr 8) and 0xFF) / 255f; val b = (hex and 0xFF) / 255f
+        out[0] = out[0] + (r - out[0]) * k; out[1] = out[1] + (g - out[1]) * k; out[2] = out[2] + (b - out[2]) * k
     }
 
     private fun norm3(v: FloatArray) {
         val l = kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-        if (l > 1e-6f) {
-            v[0] /= l; v[1] /= l; v[2] /= l
-        }
+        if (l > 1e-6f) { v[0] /= l; v[1] /= l; v[2] /= l }
     }
 
     companion object {
         fun presetsFor(area: Area): List<CameraPreset3D> {
             val zOff = if (area == Area.WWT) -32f else 3f
-            val rDef = if (area == Area.WWT) 49f else 38f
+            val rDef = if (area == Area.WWT) 52f else 39f
             return listOf(
-                CameraPreset3D("miring", "Miring", Vec3f(2f, 1.4f, zOff), rDef, 0.52f, 0.94f),
-                CameraPreset3D("penuh", "Penuh", Vec3f(0f, 1f, -6f), 92f, 0.36f, 0.92f),
+                CameraPreset3D("miring", "Miring", Vec3f(0f, 1.6f, zOff), rDef, 0.50f, 0.96f),
+                CameraPreset3D("penuh", "Penuh", Vec3f(0f, 1.2f, -6f), 96f, 0.36f, 0.94f),
                 CameraPreset3D("atas", "Atas", Vec3f(2f, 0.5f, zOff), rDef * 1.18f, 0.04f, 0.22f),
-                CameraPreset3D("dekat", "Dekat", Vec3f(if (area == Area.WWT) -2f else 4f, 1.4f, zOff), 24f, 0.58f, 1.05f),
+                CameraPreset3D("dekat", "Dekat", Vec3f(if (area == Area.WWT) -8f else 4f, 1.8f, zOff), 24f, 0.48f, 1.05f),
                 CameraPreset3D("sungai", "Sungai", Vec3f(28f, 1.2f, -14f), 36f, -0.78f, 1.06f)
             )
         }

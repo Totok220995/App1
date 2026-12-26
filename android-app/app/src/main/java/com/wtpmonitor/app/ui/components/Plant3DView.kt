@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,12 +74,16 @@ import com.wtpmonitor.app.data.PumpState
 import com.wtpmonitor.app.data.ShiftSchedule
 import com.wtpmonitor.app.data.TodMode
 import com.wtpmonitor.app.gl.PlantZones3D
+import com.wtpmonitor.app.gl.QualityMode
 import com.wtpmonitor.app.gl.ScreenLabel
 import com.wtpmonitor.app.gl.ScreenLabelKind
 import com.wtpmonitor.app.gl.TodSnapshot
 import com.wtpmonitor.app.gl.WtpGlRenderer
 import com.wtpmonitor.app.gl.ZoneDef3D
 import com.wtpmonitor.app.ui.theme.WtpColors
+import javax.microedition.khronos.egl.EGL10
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLDisplay
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -97,6 +102,7 @@ fun Plant3DView(
     var selectedPumpKey by remember(area) { mutableStateOf<String?>(null) }
     var showLabels by remember { mutableStateOf(true) }
     var xrayPipes by remember { mutableStateOf(false) }
+    var qualityMode by remember { mutableStateOf(QualityMode.ULTRA) }
     var activePreset by remember(area) { mutableStateOf("miring") }
 
     if (!fullscreen) {
@@ -104,6 +110,7 @@ fun Plant3DView(
             area = area,
             pumps = pumps,
             todMode = todMode,
+            qualityMode = qualityMode,
             nowMillis = nowMillis,
             showLabels = showLabels,
             xrayPipes = xrayPipes,
@@ -114,6 +121,7 @@ fun Plant3DView(
             onToggleFullscreen = { fullscreen = true },
             onToggleLabels = { showLabels = !showLabels },
             onToggleXray = { xrayPipes = !xrayPipes },
+            onQualityChange = { qualityMode = it },
             onSelectPreset = { activePreset = it },
             onSelectZone = { id ->
                 selectedZoneId = id
@@ -153,6 +161,7 @@ fun Plant3DView(
                 area = area,
                 pumps = pumps,
                 todMode = todMode,
+                qualityMode = qualityMode,
                 nowMillis = nowMillis,
                 showLabels = showLabels,
                 xrayPipes = xrayPipes,
@@ -163,6 +172,7 @@ fun Plant3DView(
                 onToggleFullscreen = { fullscreen = false },
                 onToggleLabels = { showLabels = !showLabels },
                 onToggleXray = { xrayPipes = !xrayPipes },
+                onQualityChange = { qualityMode = it },
                 onSelectPreset = { activePreset = it },
                 onSelectZone = { id ->
                     selectedZoneId = id
@@ -186,6 +196,7 @@ private fun Plant3DSurfaceHost(
     area: Area,
     pumps: Map<String, PumpState>,
     todMode: TodMode,
+    qualityMode: QualityMode,
     nowMillis: Long,
     showLabels: Boolean,
     xrayPipes: Boolean,
@@ -196,6 +207,7 @@ private fun Plant3DSurfaceHost(
     onToggleFullscreen: () -> Unit,
     onToggleLabels: () -> Unit,
     onToggleXray: () -> Unit,
+    onQualityChange: (QualityMode) -> Unit,
     onSelectPreset: (String) -> Unit,
     onSelectZone: (String?) -> Unit,
     onSelectPump: (String?) -> Unit,
@@ -208,6 +220,7 @@ private fun Plant3DSurfaceHost(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var menuOpen by remember { mutableStateOf(false) }
+    var sceneReady by remember { mutableStateOf(false) }
     var labels by remember { mutableStateOf<List<ScreenLabel>>(emptyList()) }
     var todSnap by remember {
         mutableStateOf(
@@ -227,15 +240,19 @@ private fun Plant3DSurfaceHost(
             },
             onTodSnapshot = { snap ->
                 mainHandler.post { todSnap = snap }
+            },
+            onFirstFrameReady = {
+                mainHandler.post { sceneReady = true }
             }
         )
     }
 
-    LaunchedEffect(area, pumps, todMode, nowMillis, showLabels, xrayPipes, selectedPumpKey, selectedZoneId) {
+    LaunchedEffect(area, pumps, todMode, qualityMode, nowMillis, showLabels, xrayPipes, selectedPumpKey, selectedZoneId) {
         renderer.updateState(
             area = area,
             pumps = pumps,
             tod = todMode,
+            quality = qualityMode,
             nowMs = nowMillis,
             labelsVisible = showLabels,
             xray = xrayPipes,
@@ -269,13 +286,13 @@ private fun Plant3DSurfaceHost(
         val boxWPx = with(LocalDensity.current) { maxWidth.toPx() }
         val boxHPx = with(LocalDensity.current) { maxHeight.toPx() }
 
-        // Native OpenGL ES 3.0 surface with 24-bit depth buffer
+        // Native OpenGL ES 3.0 surface with 4x MSAA fallback & 24-bit depth buffer
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 val gv = GLSurfaceView(ctx)
                 gv.setEGLContextClientVersion(3)
-                gv.setEGLConfigChooser(8, 8, 8, 8, 24, 0)
+                gv.setEGLConfigChooser(MsaaConfigChooser())
                 gv.preserveEGLContextOnPause = true
                 gv.setRenderer(renderer)
                 gv.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -368,13 +385,45 @@ private fun Plant3DSurfaceHost(
             }
         )
 
+        // Smooth loading scrim while high-resolution procedural PBR textures & shaders compile
+        AnimatedVisibility(
+            visible = !sceneReady,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xE80F172A))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color(0xFF60A5FA),
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = "Memuat dunia & tekstur PBR 3D…",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
         // Smart non-overlapping projected 3D labels
-        if (showLabels && labels.isNotEmpty()) {
+        if (sceneReady && showLabels && labels.isNotEmpty()) {
             OverlapCulledLabels(
                 labels = labels,
                 viewportW = boxWPx,
                 viewportH = boxHPx,
-                topInsetPx = with(LocalDensity.current) { (if (menuOpen) 158.dp else 62.dp).toPx() },
+                topInsetPx = with(LocalDensity.current) { (if (menuOpen) 224.dp else 62.dp).toPx() },
                 bottomInsetPx = with(LocalDensity.current) { 64.dp.toPx() },
                 density = density,
                 onTapPump = { key -> onSelectPump(key) }
@@ -540,6 +589,21 @@ private fun Plant3DSurfaceHost(
                                 label = m.label,
                                 active = todMode == m,
                                 onClick = { onTodChange(m) }
+                            )
+                        }
+                    }
+
+                    // Graphics quality row
+                    Text("Kualitas grafis", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = WtpColors.Mute)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        QualityMode.entries.forEach { q ->
+                            PillChip(
+                                label = q.label,
+                                active = qualityMode == q,
+                                onClick = { onQualityChange(q) }
                             )
                         }
                     }
@@ -905,5 +969,106 @@ private fun OverlapCulledLabels(
                 )
             }
         }
+    }
+}
+
+/**
+ * Custom EGLConfigChooser requesting RGBA8888 + 24-bit depth with hardware MSAA.
+ * Tries 4x MSAA -> 2x MSAA -> 0x MSAA gracefully across mobile GPUs.
+ */
+private class MsaaConfigChooser : GLSurfaceView.EGLConfigChooser {
+    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+        val esBits = intArrayOf(EGL_OPENGL_ES3_BIT_KHR, EGL_OPENGL_ES2_BIT)
+        val sampleTiers = intArrayOf(4, 2, 0)
+        for (bit in esBits) {
+            for (samples in sampleTiers) {
+                val cfg = tryPickConfig(egl, display, bit, samples)
+                if (cfg != null) return cfg
+            }
+        }
+        // Final minimal fallback (RGBA8 + depth16)
+        val fallbackAttribs = intArrayOf(
+            EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+            EGL10.EGL_RED_SIZE, 8,
+            EGL10.EGL_GREEN_SIZE, 8,
+            EGL10.EGL_BLUE_SIZE, 8,
+            EGL10.EGL_ALPHA_SIZE, 8,
+            EGL10.EGL_DEPTH_SIZE, 16,
+            EGL10.EGL_NONE
+        )
+        val numCfg = IntArray(1)
+        egl.eglChooseConfig(display, fallbackAttribs, null, 0, numCfg)
+        if (numCfg[0] > 0) {
+            val configs = arrayOfNulls<EGLConfig>(numCfg[0])
+            egl.eglChooseConfig(display, fallbackAttribs, configs, numCfg[0], numCfg)
+            configs.firstOrNull()?.let { return it }
+        }
+        throw IllegalArgumentException("Perangkat tidak mendukung konfigurasi OpenGL ES 3.0 yang sesuai.")
+    }
+
+    private fun tryPickConfig(egl: EGL10, display: EGLDisplay, esBit: Int, samples: Int): EGLConfig? {
+        val attribs = if (samples > 0) {
+            intArrayOf(
+                EGL10.EGL_RENDERABLE_TYPE, esBit,
+                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                EGL10.EGL_RED_SIZE, 8,
+                EGL10.EGL_GREEN_SIZE, 8,
+                EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 24,
+                EGL10.EGL_STENCIL_SIZE, 0,
+                EGL10.EGL_SAMPLE_BUFFERS, 1,
+                EGL10.EGL_SAMPLES, samples,
+                EGL10.EGL_NONE
+            )
+        } else {
+            intArrayOf(
+                EGL10.EGL_RENDERABLE_TYPE, esBit,
+                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                EGL10.EGL_RED_SIZE, 8,
+                EGL10.EGL_GREEN_SIZE, 8,
+                EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 24,
+                EGL10.EGL_STENCIL_SIZE, 0,
+                EGL10.EGL_NONE
+            )
+        }
+        val numCfg = IntArray(1)
+        if (!egl.eglChooseConfig(display, attribs, null, 0, numCfg) || numCfg[0] <= 0) {
+            return null
+        }
+        val configs = arrayOfNulls<EGLConfig>(numCfg[0])
+        if (!egl.eglChooseConfig(display, attribs, configs, numCfg[0], numCfg)) {
+            return null
+        }
+        val value = IntArray(1)
+        for (cfg in configs) {
+            if (cfg == null) continue
+            val r = readAttrib(egl, display, cfg, EGL10.EGL_RED_SIZE, value)
+            val g = readAttrib(egl, display, cfg, EGL10.EGL_GREEN_SIZE, value)
+            val b = readAttrib(egl, display, cfg, EGL10.EGL_BLUE_SIZE, value)
+            val d = readAttrib(egl, display, cfg, EGL10.EGL_DEPTH_SIZE, value)
+            val s = readAttrib(egl, display, cfg, EGL10.EGL_SAMPLES, value)
+            if (r == 8 && g == 8 && b == 8 && d >= 24 && s >= samples) {
+                return cfg
+            }
+        }
+        return configs.firstOrNull()
+    }
+
+    private fun readAttrib(
+        egl: EGL10,
+        display: EGLDisplay,
+        config: EGLConfig,
+        attrib: Int,
+        out: IntArray
+    ): Int {
+        return if (egl.eglGetConfigAttrib(display, config, attrib, out)) out[0] else 0
+    }
+
+    companion object {
+        private const val EGL_OPENGL_ES2_BIT = 0x0004
+        private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
     }
 }

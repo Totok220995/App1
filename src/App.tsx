@@ -183,7 +183,7 @@ export default function App() {
                 <FeatureItem
                   icon={Smartphone}
                   title="Engine 3D OpenGL ES 3.0 Native"
-                  desc="Tampilan 3D real-time tanpa WebView/HTML: bayangan PCF 2048×2048, tekstur prosedural, langit dinamis, sungai & satwa hidup, truk PPLI, pipa tembus, mode layar penuh, dan label anti-tumpuk."
+                  desc="Grafis 3D real-time kualitas game tanpa WebView/HTML: 4× MSAA, HDR Bloom + ACES, shader PBR + normal map 1024px, shadow lembut 3072px Poisson PCF, pabrik Indofood & gedung detail tinggi, uap cerobong, sorot lampu truk, dan pemilih kualitas grafis."
                 />
                 <FeatureItem
                   icon={Wifi}

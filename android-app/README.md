@@ -4,7 +4,7 @@ Aplikasi Android **native asli** (tanpa WebView dan tanpa menempelkan file HTML)
 
 ## Fitur Utama
 - **Skema 2D Native (`Canvas`)**: Area WWT & Area Utility dengan pipa animasi aliran air, baling-baling pompa berputar saat `RUN`, indikator `TRIP` merah, dan LED panel sumur.
-- **Tampilan 3D Real-Time Native (`OpenGL ES 3.0`)**: Engine 3D native penuh tanpa WebView/HTML dengan depth buffer 24-bit, bayangan real-time 2048×2048 PCF, tekstur prosedural mipmap, kubah langit dinamis (matahari, bulan, awan, bintang), sungai mengalir, pabrik Indofood, kantor, parkiran mobil, truk tangki PPLI, burung, bebek, ikan, pekerja patroli, bendera berkibar, pipa tembus, layar penuh, dan label anti-tumpang tindih.
+- **Tampilan 3D Real-Time Native (`OpenGL ES 3.0`)**: Engine 3D native kualitas game tanpa WebView/HTML dengan **4× MSAA**, HDR offscreen FBO + Gaussian Bloom + ACES tone mapping, shader **Cook-Torrance GGX PBR**, tekstur prosedural **1024px/512px + normal map** dengan anisotropic filtering, bayangan lembut **3072×3072 16-tap Poisson PCF**, pemilih kualitas grafis (`Ringan`/`Tinggi`/`Ultra`), perbukitan & 235+ pohon, pabrik Indofood detail tinggi dengan uap cerobong, kantor 2 lantai, pos satpam + palang pintu animasi, ruang panel, gudang chemical, jembatan lengkung, truk PPLI dengan sorot lampu, bendera berkibar, burung mengepak, pipa tembus, layar penuh, dan label anti-tumpang tindih.
 - **3 Mode Data**:
   - **Demo**: Data contoh tetap untuk pratinjau.
   - **WiFi Live**: Membaca `http://IP-ESP32/data` secara berkala (WWT port 8080 / Utility port 8081).

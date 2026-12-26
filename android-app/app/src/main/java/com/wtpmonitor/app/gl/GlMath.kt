@@ -621,6 +621,303 @@ class MeshBuilder {
         return this
     }
 
+    /**
+     * Pitched gable roof with crisp ridge overhang, gable triangle walls, and standing-seam UV tiling.
+     */
+    fun gableRoof(
+        w: Float, d: Float, rise: Float,
+        cx: Float, yBase: Float, cz: Float,
+        roofRgb: Int = 0x435062,
+        gableRgb: Int = 0xE6E2D6,
+        overhangX: Float = 0.35f,
+        overhangZ: Float = 0.4f,
+        tile: Float = 2.6f
+    ): MeshBuilder {
+        val rc = colorHex(roofRgb)
+        val gc = colorHex(gableRgb)
+        val hw = w * 0.5f
+        val hd = d * 0.5f
+        val rhw = hw + overhangX
+        val rhd = hd + overhangZ
+        val slopeLen = hypot(rhd, rise)
+        val nx = 0f
+        val ny = rhd / slopeLen
+        val nz = rise / slopeLen
+        val uLen = (rhw * 2f) / tile
+        val vLen = slopeLen / tile
+
+        // Front slope (+Z)
+        val f0 = addVertex(cx - rhw, yBase, cz + rhd, nx, ny, nz, 0f, 0f, rc[0], rc[1], rc[2])
+        val f1 = addVertex(cx + rhw, yBase, cz + rhd, nx, ny, nz, uLen, 0f, rc[0], rc[1], rc[2])
+        val f2 = addVertex(cx + rhw, yBase + rise, cz, nx, ny, nz, uLen, vLen, rc[0], rc[1], rc[2])
+        val f3 = addVertex(cx - rhw, yBase + rise, cz, nx, ny, nz, 0f, vLen, rc[0], rc[1], rc[2])
+        addQuad(f0, f1, f2, f3)
+
+        // Back slope (-Z)
+        val b0 = addVertex(cx + rhw, yBase, cz - rhd, nx, ny, -nz, 0f, 0f, rc[0], rc[1], rc[2])
+        val b1 = addVertex(cx - rhw, yBase, cz - rhd, nx, ny, -nz, uLen, 0f, rc[0], rc[1], rc[2])
+        val b2 = addVertex(cx - rhw, yBase + rise, cz, nx, ny, -nz, uLen, vLen, rc[0], rc[1], rc[2])
+        val b3 = addVertex(cx + rhw, yBase + rise, cz, nx, ny, -nz, 0f, vLen, rc[0], rc[1], rc[2])
+        addQuad(b0, b1, b2, b3)
+
+        // Roof fascia thickness trim along eaves
+        box(rhw * 2f, 0.14f, 0.09f, cx, yBase - 0.04f, cz + rhd, roofRgb)
+        box(rhw * 2f, 0.14f, 0.09f, cx, yBase - 0.04f, cz - rhd, roofRgb)
+        // Ridge cap
+        box(rhw * 2f + 0.06f, 0.12f, 0.34f, cx, yBase + rise + 0.04f, cz, 0x313C4A)
+
+        // Left & Right gable triangles
+        val l0 = addVertex(cx - hw, yBase, cz - hd, -1f, 0f, 0f, 0f, 0f, gc[0], gc[1], gc[2])
+        val l1 = addVertex(cx - hw, yBase, cz + hd, -1f, 0f, 0f, d / tile, 0f, gc[0], gc[1], gc[2])
+        val l2 = addVertex(cx - hw, yBase + rise, cz, -1f, 0f, 0f, d / (tile * 2f), rise / tile, gc[0], gc[1], gc[2])
+        addTri(l0, l1, l2)
+
+        val r0 = addVertex(cx + hw, yBase, cz + hd, 1f, 0f, 0f, 0f, 0f, gc[0], gc[1], gc[2])
+        val r1 = addVertex(cx + hw, yBase, cz - hd, 1f, 0f, 0f, d / tile, 0f, gc[0], gc[1], gc[2])
+        val r2 = addVertex(cx + hw, yBase + rise, cz, 1f, 0f, 0f, d / (tile * 2f), rise / tile, gc[0], gc[1], gc[2])
+        addTri(r0, r1, r2)
+        return this
+    }
+
+    /**
+     * Vertical textured signage quad facing any cardinal direction.
+     */
+    fun signQuad(
+        w: Float, h: Float,
+        cx: Float, cy: Float, cz: Float,
+        nx: Float, nz: Float
+    ): MeshBuilder {
+        val rightX = nz
+        val rightZ = -nx
+        val hw = w * 0.5f
+        val hh = h * 0.5f
+        val v0 = addVertex(cx - rightX * hw, cy - hh, cz - rightZ * hw, nx, 0f, nz, 0f, 1f, 1f, 1f, 1f)
+        val v1 = addVertex(cx + rightX * hw, cy - hh, cz + rightZ * hw, nx, 0f, nz, 1f, 1f, 1f, 1f, 1f)
+        val v2 = addVertex(cx + rightX * hw, cy + hh, cz + rightZ * hw, nx, 0f, nz, 1f, 0f, 1f, 1f, 1f)
+        val v3 = addVertex(cx - rightX * hw, cy + hh, cz - rightZ * hw, nx, 0f, nz, 0f, 0f, 1f, 1f, 1f)
+        addQuad(v0, v1, v2, v3)
+        return this
+    }
+
+    /**
+     * Industrial stair flight with treads and dual yellow handrails.
+     */
+    fun stairFlight(
+        start: Vec3f, end: Vec3f,
+        width: Float = 0.72f,
+        steps: Int = 6,
+        stepRgb: Int = 0x5B6572,
+        railRgb: Int = 0xE8B21C
+    ): MeshBuilder {
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val dz = end.z - start.z
+        val hLen = hypot(dx, dz).coerceAtLeast(0.05f)
+        val yaw = atan2(-dz, dx)
+        val rightX = -dz / hLen * (width * 0.5f)
+        val rightZ = dx / hLen * (width * 0.5f)
+
+        // Stringer side beams
+        segment(Vec3f(start.x + rightX, start.y, start.z + rightZ), Vec3f(end.x + rightX, end.y, end.z + rightZ), 0.045f, 6, stepRgb, caps = true)
+        segment(Vec3f(start.x - rightX, start.y, start.z - rightZ), Vec3f(end.x - rightX, end.y, end.z - rightZ), 0.045f, 6, stepRgb, caps = true)
+
+        // Handrails
+        listOf(-1f, 1f).forEach { s ->
+            val rx = rightX * s
+            val rz = rightZ * s
+            segment(
+                Vec3f(start.x + rx, start.y + 0.85f, start.z + rz),
+                Vec3f(end.x + rx, end.y + 0.85f, end.z + rz),
+                0.028f, 6, railRgb, caps = true
+            )
+            for (k in 0..2) {
+                val u = k / 2f
+                val px = start.x + dx * u + rx
+                val py = start.y + dy * u
+                val pz = start.z + dz * u + rz
+                cylinder(0.024f, 0.024f, 0.85f, px, py + 0.425f, pz, 6, railRgb, caps = false)
+            }
+        }
+
+        // Individual stair treads
+        val treadD = (hLen / steps).coerceAtLeast(0.2f)
+        for (i in 0 until steps) {
+            val u = (i + 0.5f) / steps
+            box(treadD * 0.92f, 0.05f, width, start.x + dx * u, start.y + dy * u, start.z + dz * u, stepRgb, rotY = yaw)
+        }
+        return this
+    }
+
+    /**
+     * Vertical safety ladder with optional protective hoop cage.
+     */
+    fun cagedLadder(
+        x: Float, z: Float, angleRad: Float,
+        yBottom: Float, yTop: Float,
+        withCage: Boolean = true,
+        rgb: Int = 0xE8B21C
+    ): MeshBuilder {
+        val h = yTop - yBottom
+        val px = -sin(angleRad) * 0.24f
+        val pz = cos(angleRad) * 0.24f
+        val outX = cos(angleRad)
+        val outZ = sin(angleRad)
+        cylinder(0.03f, 0.03f, h, x + px, yBottom + h * 0.5f, z + pz, 6, rgb)
+        cylinder(0.03f, 0.03f, h, x - px, yBottom + h * 0.5f, z - pz, 6, rgb)
+        var ry = yBottom + 0.3f
+        while (ry < yTop - 0.1f) {
+            segment(Vec3f(x - px, ry, z - pz), Vec3f(x + px, ry, z + pz), 0.02f, 6, rgb, caps = false)
+            ry += 0.34f
+        }
+        if (withCage && h > 2.6f) {
+            var cy = yBottom + 1.8f
+            while (cy < yTop + 0.25f) {
+                val r = 0.38f
+                val segs = 10
+                for (i in 0 until segs) {
+                    val a0 = angleRad - PI.toFloat() * 0.6f + (i.toFloat() / segs) * PI.toFloat() * 1.2f
+                    val a1 = angleRad - PI.toFloat() * 0.6f + ((i + 1).toFloat() / segs) * PI.toFloat() * 1.2f
+                    segment(
+                        Vec3f(x + outX * 0.34f + cos(a0) * r, cy, z + outZ * 0.34f + sin(a0) * r),
+                        Vec3f(x + outX * 0.34f + cos(a1) * r, cy, z + outZ * 0.34f + sin(a1) * r),
+                        0.018f, 4, rgb, caps = false
+                    )
+                }
+                cy += 0.85f
+            }
+            for (s in listOf(-1f, 0f, 1f)) {
+                val a = angleRad + s * 0.9f
+                val bx = x + outX * 0.34f + cos(a) * 0.38f
+                val bz = z + outZ * 0.34f + sin(a) * 0.38f
+                cylinder(0.016f, 0.016f, h - 1.55f, bx, yBottom + 1.8f + (h - 1.8f) * 0.5f, bz, 4, rgb, caps = false)
+            }
+        }
+        return this
+    }
+
+    /**
+     * Undulating distant hill ring enclosing the industrial valley so the horizon feels natural.
+     */
+    fun valleyHills(
+        innerR: Float = 96f,
+        outerR: Float = 265f,
+        rings: Int = 10,
+        sectors: Int = 64
+    ): MeshBuilder {
+        val base = vertexCount
+        fun hFn(ang: Float, t: Float): Float {
+            val env = smoothstep(0.0f, 0.62f, t) * (1f - smoothstep(0.86f, 1.0f, t) * 0.35f)
+            val wave = 1.0f +
+                0.55f * sin(ang * 3f + 0.6f) +
+                0.36f * cos(ang * 7f - 1.2f) +
+                0.24f * sin(ang * 13f + t * 2.8f) +
+                0.15f * cos(ang * 21f - t * 3.5f)
+            return (-0.25f) + env * (16f + wave * 12.5f)
+        }
+        val pts = Array(rings + 1) { Array(sectors + 1) { Vec3f() } }
+        for (i in 0..rings) {
+            val t = i.toFloat() / rings
+            val r = innerR + (outerR - innerR) * t
+            for (j in 0..sectors) {
+                val u = j.toFloat() / sectors
+                val ang = u * 2f * PI.toFloat()
+                val x = cos(ang) * r
+                val z = sin(ang) * r
+                pts[i][j] = Vec3f(x, hFn(ang, t), z)
+            }
+        }
+        val lowCol = colorHex(0x4C7338)
+        val midCol = colorHex(0x3B6136)
+        val peakCol = colorHex(0x527456)
+        for (i in 0..rings) {
+            val t = i.toFloat() / rings
+            for (j in 0..sectors) {
+                val p = pts[i][j]
+                val pL = pts[i][if (j == 0) sectors - 1 else j - 1]
+                val pR = pts[i][if (j == sectors) 1 else j + 1]
+                val pD = pts[maxOf(0, i - 1)][j]
+                val pU = pts[minOf(rings, i + 1)][j]
+                val n = Vec3f.cross(pU - pD, pR - pL).normalized()
+                val upN = if (n.y < 0f) Vec3f(-n.x, -n.y, -n.z) else n
+                val elev = ((p.y) / 36f).coerceIn(0f, 1f)
+                val rC: Float; val gC: Float; val bC: Float
+                if (elev < 0.55f) {
+                    val m = elev / 0.55f
+                    rC = lowCol[0] + (midCol[0] - lowCol[0]) * m
+                    gC = lowCol[1] + (midCol[1] - lowCol[1]) * m
+                    bC = lowCol[2] + (midCol[2] - lowCol[2]) * m
+                } else {
+                    val m = (elev - 0.55f) / 0.45f
+                    rC = midCol[0] + (peakCol[0] - midCol[0]) * m
+                    gC = midCol[1] + (peakCol[1] - midCol[1]) * m
+                    bC = midCol[2] + (peakCol[2] - midCol[2]) * m
+                }
+                addVertex(p.x, p.y, p.z, upN.x, upN.y, upN.z, j * 0.45f, t * 4f, rC, gC, bC)
+            }
+        }
+        val stride = sectors + 1
+        for (i in 0 until rings) {
+            for (j in 0 until sectors) {
+                val a = base + i * stride + j
+                val b = a + stride
+                addQuad(a, b, b + 1, a + 1)
+            }
+        }
+        return this
+    }
+
+    /**
+     * Vertical cloth plane subdivided for smooth sinusoidal flag waving in GLSL.
+     */
+    fun clothFlag(
+        w: Float, h: Float,
+        xStart: Float, yCenter: Float, z: Float,
+        cols: Int = 14, rows: Int = 4,
+        rgb: Int = 0xFFFFFF
+    ): MeshBuilder {
+        val c = colorHex(rgb)
+        val start = vertexCount
+        for (r in 0..rows) {
+            val v = r.toFloat() / rows
+            val y = yCenter - h * 0.5f + h * v
+            for (col in 0..cols) {
+                val u = col.toFloat() / cols
+                val x = xStart + w * u
+                addVertex(x, y, z, 0f, 0f, 1f, u, v, c[0], c[1], c[2])
+            }
+        }
+        val stride = cols + 1
+        for (r in 0 until rows) {
+            for (col in 0 until cols) {
+                val a = start + r * stride + col
+                val b = a + stride
+                addQuad(a, a + 1, b + 1, b)
+            }
+        }
+        return this
+    }
+
+    /**
+     * Overhead structural steel pipe rack frame (H-post + crossbeam + bracing).
+     */
+    fun pipeRackPortal(x: Float, z: Float, width: Float, height: Float, axisX: Boolean = false, rgb: Int = 0x4E5866): MeshBuilder {
+        val hw = width * 0.5f
+        if (axisX) {
+            box(0.18f, height, 0.18f, x - hw, height * 0.5f, z, rgb)
+            box(0.18f, height, 0.18f, x + hw, height * 0.5f, z, rgb)
+            box(width + 0.35f, 0.18f, 0.22f, x, height, z, rgb)
+            box(0.42f, 0.1f, 0.42f, x - hw, 0.05f, z, 0x353D48)
+            box(0.42f, 0.1f, 0.42f, x + hw, 0.05f, z, 0x353D48)
+        } else {
+            box(0.18f, height, 0.18f, x, height * 0.5f, z - hw, rgb)
+            box(0.18f, height, 0.18f, x, height * 0.5f, z + hw, rgb)
+            box(0.22f, 0.18f, width + 0.35f, x, height, z, rgb)
+            box(0.42f, 0.1f, 0.42f, x, 0.05f, z - hw, 0x353D48)
+            box(0.42f, 0.1f, 0.42f, x, 0.05f, z + hw, 0x353D48)
+        }
+        return this
+    }
+
     fun build(dynamic: Boolean = false): GlMesh =
         GlMesh.create(verts.toArray(), idxs.toArray(), dynamic)
 }
