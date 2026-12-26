@@ -918,6 +918,363 @@ class MeshBuilder {
         return this
     }
 
+    /**
+     * Cupped multi-segment botanical leaf-cluster card for lush alpha-cutout broadleaf canopies.
+     */
+    fun foliageCard(
+        cx: Float, cy: Float, cz: Float,
+        w: Float, h: Float,
+        yaw: Float, pitch: Float, roll: Float,
+        bend: Float = 0.28f,
+        tintRgb: Int = 0xFFFFFF,
+        shadeBot: Float = 0.62f
+    ): MeshBuilder {
+        val c = colorHex(tintRgb)
+        val cyaw = cos(yaw); val syaw = sin(yaw)
+        val cp = cos(pitch); val sp = sin(pitch)
+        val cr = cos(roll); val sr = sin(roll)
+
+        fun xform(lx: Float, ly: Float, lz: Float): Vec3f {
+            // Roll (Z), Pitch (X), Yaw (Y)
+            val x1 = lx * cr - ly * sr
+            val y1 = lx * sr + ly * cr
+            val z1 = lz
+            val x2 = x1
+            val y2 = y1 * cp - z1 * sp
+            val z2 = y1 * sp + z1 * cp
+            val x3 = x2 * cyaw + z2 * syaw
+            val y3 = y2
+            val z3 = -x2 * syaw + z2 * cyaw
+            return Vec3f(x3 + cx, y3 + cy, z3 + cz)
+        }
+
+        val start = vertexCount
+        val cols = 2; val rows = 2
+        for (r in 0..rows) {
+            val v = r.toFloat() / rows
+            val ly = (0.5f - v) * h
+            val shade = shadeBot + (1f - shadeBot) * (1f - v)
+            for (col in 0..cols) {
+                val u = col.toFloat() / cols
+                val lx = (u - 0.5f) * w
+                val du = (u - 0.5f) * 2f
+                val dv = (v - 0.5f) * 2f
+                val lz = -(du * du + dv * dv * 0.6f) * bend * (w * 0.35f)
+                val p = xform(lx, ly, lz)
+                // Outward puffed canopy normal blends local normal with radial upward tilt
+                val n = Vec3f(p.x - cx, (p.y - cy) + 0.55f, p.z - cz).normalized()
+                addVertex(p.x, p.y, p.z, n.x, n.y, n.z, u, v, c[0] * shade, c[1] * shade, c[2] * shade)
+            }
+        }
+        val stride = cols + 1
+        for (r in 0 until rows) {
+            for (col in 0 until cols) {
+                val a = start + r * stride + col
+                val b = a + stride
+                addQuad(a, a + 1, b + 1, b)
+            }
+        }
+        return this
+    }
+
+    /**
+     * Arched V-creased feathered palm frond strip mapped u=0 (stem base) to u=1 (tapered tip).
+     */
+    fun palmFrond(
+        ox: Float, oy: Float, oz: Float,
+        yaw: Float,
+        length: Float,
+        width: Float,
+        archLift: Float,
+        droop: Float,
+        tintRgb: Int = 0xFFFFFF
+    ): MeshBuilder {
+        val c = colorHex(tintRgb)
+        val dx = cos(yaw); val dz = sin(yaw)
+        val px = -dz; val pz = dx
+        val segs = 5
+        val start = vertexCount
+        for (i in 0..segs) {
+            val u = i.toFloat() / segs
+            val r = u * length
+            // Natural parabolic upward launch then graceful gravity droop
+            val archY = sin(u * PI.toFloat() * 0.85f) * archLift - u * u * droop
+            val hw = width * 0.5f
+            val vDip = -0.14f * width * (0.4f + 0.6f * sin(u * PI.toFloat()))
+            val cx = ox + dx * r
+            val cy = oy + archY
+            val cz = oz + dz * r
+            val shade = 0.72f + 0.28f * sin(u * PI.toFloat() * 0.8f)
+            val ny = 0.92f
+            val nx = dx * 0.15f; val nz = dz * 0.15f
+            // Left edge, raised midrib center, right edge (V-folded frond looks crisp from side!)
+            addVertex(cx - px * hw, cy + vDip, cz - pz * hw, nx - px * 0.25f, ny, nz - pz * 0.25f, u, 0f, c[0] * shade, c[1] * shade, c[2] * shade)
+            addVertex(cx, cy + 0.04f, cz, nx, 1f, nz, u, 0.5f, c[0] * shade * 1.06f, c[1] * shade * 1.06f, c[2] * shade * 1.06f)
+            addVertex(cx + px * hw, cy + vDip, cz + pz * hw, nx + px * 0.25f, ny, nz + pz * 0.25f, u, 1f, c[0] * shade, c[1] * shade, c[2] * shade)
+        }
+        for (i in 0 until segs) {
+            val a = start + i * 3
+            val b = a + 3
+            addQuad(a, b, b + 1, a + 1)
+            addQuad(a + 1, b + 1, b + 2, a + 2)
+        }
+        return this
+    }
+
+    /**
+     * Drooping radial feathered pine needle bough card (u=0 trunk -> u=1 tip).
+     */
+    fun pineBough(
+        ox: Float, oy: Float, oz: Float,
+        yaw: Float,
+        length: Float,
+        width: Float,
+        droop: Float,
+        tintRgb: Int = 0xFFFFFF
+    ): MeshBuilder {
+        val c = colorHex(tintRgb)
+        val dx = cos(yaw); val dz = sin(yaw)
+        val px = -dz; val pz = dx
+        val segs = 3
+        val start = vertexCount
+        for (i in 0..segs) {
+            val u = i.toFloat() / segs
+            val r = u * length
+            val cy = oy - u * droop - u * u * droop * 0.35f
+            val hw = width * 0.5f
+            val cx = ox + dx * r
+            val cz = oz + dz * r
+            val shade = 0.62f + 0.44f * u
+            val dip = -0.18f * hw
+            addVertex(cx - px * hw, cy + dip, cz - pz * hw, dx * 0.25f - px * 0.3f, 0.9f, dz * 0.25f - pz * 0.3f, u, 0f, c[0] * shade, c[1] * shade, c[2] * shade)
+            addVertex(cx, cy + 0.05f, cz, dx * 0.2f, 0.98f, dz * 0.2f, u, 0.5f, c[0] * shade * 1.04f, c[1] * shade * 1.04f, c[2] * shade * 1.04f)
+            addVertex(cx + px * hw, cy + dip, cz + pz * hw, dx * 0.25f + px * 0.3f, 0.9f, dz * 0.25f + pz * 0.3f, u, 1f, c[0] * shade, c[1] * shade, c[2] * shade)
+        }
+        for (i in 0 until segs) {
+            val a = start + i * 3
+            val b = a + 3
+            addQuad(a, b, b + 1, a + 1)
+            addQuad(a + 1, b + 1, b + 2, a + 2)
+        }
+        return this
+    }
+
+    /**
+     * Sculpted streamlined 3D koi/river fish facing +X (snout at +0.36, forked tail at -0.56).
+     * Works with GLSL swim wave (uClothFlag = 2.0) for smooth S-curve tail undulation.
+     */
+    fun koiFish(bodyHex: Int, patHex: Int, finHex: Int): MeshBuilder {
+        val bCol = colorHex(bodyHex)
+        val pCol = colorHex(patHex)
+        val fCol = colorHex(finHex)
+        val dCol = colorHex(0x10141A)
+        // Profile rings: (x, halfHeight, halfWidth)
+        val prof = arrayOf(
+            floatArrayOf(0.36f, 0.016f, 0.014f),
+            floatArrayOf(0.28f, 0.068f, 0.052f),
+            floatArrayOf(0.16f, 0.112f, 0.082f),
+            floatArrayOf(0.02f, 0.118f, 0.086f),
+            floatArrayOf(-0.12f, 0.095f, 0.064f),
+            floatArrayOf(-0.24f, 0.062f, 0.036f),
+            floatArrayOf(-0.34f, 0.036f, 0.018f)
+        )
+        val sectors = 12
+        val start = vertexCount
+        for (i in prof.indices) {
+            val (px, hh, hw) = prof[i]
+            val usePat = (i == 2 || i == 4)
+            for (j in 0..sectors) {
+                val u = j.toFloat() / sectors
+                val a = u * 2f * PI.toFloat()
+                val sy = sin(a); val cz = cos(a)
+                val y = sy * hh
+                val z = cz * hw
+                // Belly lighter, patterned saddle along back
+                val isBelly = sy < -0.35f
+                val isBack = sy > 0.25f
+                val cr = when {
+                    isBelly -> bCol[0] * 0.45f + 0.55f
+                    usePat && isBack -> pCol[0]
+                    else -> bCol[0]
+                }
+                val cg = when {
+                    isBelly -> bCol[1] * 0.45f + 0.55f
+                    usePat && isBack -> pCol[1]
+                    else -> bCol[1]
+                }
+                val cb = when {
+                    isBelly -> bCol[2] * 0.45f + 0.55f
+                    usePat && isBack -> pCol[2]
+                    else -> bCol[2]
+                }
+                val n = Vec3f(0.18f, sy / maxOf(0.01f, hh), cz / maxOf(0.01f, hw)).normalized()
+                addVertex(px, y, z, n.x, n.y, n.z, i / 6f, u, cr, cg, cb)
+            }
+        }
+        val stride = sectors + 1
+        for (i in 0 until prof.size - 1) {
+            for (j in 0 until sectors) {
+                val a = start + i * stride + j
+                val b = a + stride
+                addQuad(a, b, b + 1, a + 1)
+            }
+        }
+        // Forked caudal tail fin
+        val tBase = vertexCount
+        addVertex(-0.33f, 0.032f, 0f, 0f, 0f, 1f, 0f, 0f, fCol[0], fCol[1], fCol[2])
+        addVertex(-0.33f, -0.032f, 0f, 0f, 0f, 1f, 0f, 1f, fCol[0], fCol[1], fCol[2])
+        addVertex(-0.56f, 0.145f, 0f, 0f, 0f, 1f, 1f, 0f, fCol[0], fCol[1], fCol[2])
+        addVertex(-0.46f, 0.00f, 0f, 0f, 0f, 1f, 0.6f, 0.5f, fCol[0], fCol[1], fCol[2])
+        addVertex(-0.56f, -0.145f, 0f, 0f, 0f, 1f, 1f, 1f, fCol[0], fCol[1], fCol[2])
+        idxs.add(tBase); idxs.add(tBase + 2); idxs.add(tBase + 3)
+        idxs.add(tBase); idxs.add(tBase + 3); idxs.add(tBase + 1)
+        idxs.add(tBase + 1); idxs.add(tBase + 3); idxs.add(tBase + 4)
+
+        // Dorsal fin
+        val dBase = vertexCount
+        addVertex(0.10f, 0.11f, 0f, 0f, 0.5f, 1f, 0f, 0f, fCol[0], fCol[1], fCol[2])
+        addVertex(-0.14f, 0.088f, 0f, 0f, 0.5f, 1f, 1f, 0f, fCol[0], fCol[1], fCol[2])
+        addVertex(-0.08f, 0.21f, 0f, 0f, 0.5f, 1f, 0.5f, 1f, fCol[0], fCol[1], fCol[2])
+        idxs.add(dBase); idxs.add(dBase + 2); idxs.add(dBase + 1)
+
+        // Swept pectoral fins (left & right)
+        for (side in listOf(-1f, 1f)) {
+            val fB = vertexCount
+            addVertex(0.14f, -0.028f, side * 0.072f, 0f, 1f, 0f, 0f, 0f, fCol[0], fCol[1], fCol[2])
+            addVertex(0.05f, -0.036f, side * 0.068f, 0f, 1f, 0f, 0.5f, 0f, fCol[0], fCol[1], fCol[2])
+            addVertex(-0.04f, -0.068f, side * 0.195f, 0f, 1f, 0f, 1f, 1f, fCol[0], fCol[1], fCol[2])
+            idxs.add(fB); idxs.add(fB + 1); idxs.add(fB + 2)
+        }
+
+        // Tiny glossy eyes
+        for (side in listOf(-1f, 1f)) {
+            val eB = vertexCount
+            addVertex(0.24f, 0.032f, side * 0.060f, 0.3f, 0.2f, side, 0.5f, 0.5f, dCol[0], dCol[1], dCol[2])
+            addVertex(0.22f, 0.015f, side * 0.064f, 0.3f, 0.2f, side, 0.5f, 0.5f, dCol[0], dCol[1], dCol[2])
+            addVertex(0.26f, 0.015f, side * 0.056f, 0.3f, 0.2f, side, 0.5f, 0.5f, dCol[0], dCol[1], dCol[2])
+            idxs.add(eB); idxs.add(eB + 1); idxs.add(eB + 2)
+        }
+        return this
+    }
+
+    /**
+     * Parabolic gravity-arc hollow water discharge tube curving outward from a pipe lip into the river.
+     */
+    fun waterfallArc(
+        startX: Float, startY: Float, startZ: Float,
+        reachX: Float, endY: Float,
+        rStart: Float, rEnd: Float,
+        segs: Int = 14, sides: Int = 14,
+        rgb: Int = 0xDDF6FF,
+        vTile: Float = 2.6f
+    ): MeshBuilder {
+        val c = colorHex(rgb)
+        val start = vertexCount
+        val dy = startY - endY
+        for (i in 0..segs) {
+            val t = i.toFloat() / segs
+            val px = startX + reachX * t
+            val py = startY - dy * (t * t)
+            val pz = startZ
+            // Curve tangent for perpendicular cross-section ring
+            val tx = reachX
+            val ty = -2f * dy * t
+            val tLen = sqrt(tx * tx + ty * ty).coerceAtLeast(0.001f)
+            val nx = -ty / tLen
+            val ny = tx / tLen
+            // Slight widening & flattening as falling water spreads in the air
+            val rX = rStart + (rEnd - rStart) * (t * t)
+            val rZ = rStart + (rEnd - rStart) * t * 1.45f
+            for (j in 0..sides) {
+                val u = j.toFloat() / sides
+                val a = u * 2f * PI.toFloat()
+                val ca = cos(a); val sa = sin(a)
+                val vx = px + nx * ca * rX
+                val vy = py + ny * ca * rX
+                val vz = pz + sa * rZ
+                val wn = Vec3f(nx * ca, ny * ca, sa).normalized()
+                addVertex(vx, vy, vz, wn.x, wn.y, wn.z, u * 2f, t * vTile, c[0], c[1], c[2])
+            }
+        }
+        val stride = sides + 1
+        for (i in 0 until segs) {
+            for (j in 0 until sides) {
+                val a = start + i * stride + j
+                val b = a + stride
+                addQuad(a, b, b + 1, a + 1)
+            }
+        }
+        return this
+    }
+
+    /**
+     * Sculpted billowing river spirit shroud (inspired by the original HTML LatheGeometry profile)
+     * with flared scalloped tattered bottom hem, slim waist, hooded head, and reaching sleeves.
+     */
+    fun ghostShroud(rgb: Int = 0xDDF4FF): MeshBuilder {
+        val c = colorHex(rgb)
+        // Smooth radial profile (radius, y) from flared hem (0.0) to rounded crown (2.42)
+        val prof = arrayOf(
+            0.94f to 0.00f, 0.86f to 0.16f, 0.78f to 0.36f, 0.67f to 0.58f,
+            0.55f to 0.84f, 0.44f to 1.12f, 0.39f to 1.38f, 0.46f to 1.62f,
+            0.52f to 1.78f, 0.48f to 1.94f, 0.32f to 2.02f, 0.38f to 2.16f,
+            0.34f to 2.30f, 0.19f to 2.40f, 0.02f to 2.44f
+        )
+        val sectors = 28
+        val start = vertexCount
+        for (i in prof.indices) {
+            val (rBase, yBase) = prof[i]
+            val v = yBase / 2.44f
+            for (j in 0..sectors) {
+                val u = j.toFloat() / sectors
+                val a = u * 2f * PI.toFloat()
+                // Tattered vertical drapery pleats & scalloped hem folds
+                val hemMask = (1f - (yBase / 1.1f)).coerceIn(0f, 1f)
+                val pleat = 1f + sin(a * 6f) * 0.12f * hemMask + cos(a * 11f) * 0.05f * hemMask
+                val lobeDrop = (sin(a * 5f + 0.6f) * 0.5f + 0.5f) * 0.34f * hemMask * hemMask
+                val r = rBase * pleat
+                val x = sin(a) * r
+                val z = cos(a) * r
+                val y = yBase - lobeDrop
+                val n = Vec3f(sin(a), 0.18f + v * 0.25f, cos(a)).normalized()
+                addVertex(x, y, z, n.x, n.y, n.z, u, v, c[0], c[1], c[2])
+            }
+        }
+        val stride = sectors + 1
+        for (i in 0 until prof.size - 1) {
+            for (j in 0 until sectors) {
+                val a = start + i * stride + j
+                val b = a + stride
+                addQuad(a, b, b + 1, a + 1)
+            }
+        }
+        // Draped outstretched sleeves reaching forward (+Z)
+        for (side in listOf(-1f, 1f)) {
+            segment(
+                Vec3f(side * 0.42f, 1.48f, 0.05f),
+                Vec3f(side * 0.52f, 1.36f, 0.68f),
+                0.145f, 10, rgb, caps = true
+            )
+            // Wispy sleeve drape skirt
+            segment(
+                Vec3f(side * 0.48f, 1.34f, 0.46f),
+                Vec3f(side * 0.52f, 0.92f, 0.52f),
+                0.095f, 8, rgb, caps = true
+            )
+        }
+        return this
+    }
+
+    /**
+     * Sunken dark eyes & eerie mouth facing +Z for the night river spirit.
+     */
+    fun ghostFace(): MeshBuilder {
+        sphere(0.058f, -0.13f, 2.02f, 0.33f, sx = 0.72f, sy = 1.45f, sz = 0.45f, rings = 6, sectors = 8, rgb = 0x05070E)
+        sphere(0.058f, 0.13f, 2.02f, 0.33f, sx = 0.72f, sy = 1.45f, sz = 0.45f, rings = 6, sectors = 8, rgb = 0x05070E)
+        sphere(0.068f, 0f, 1.82f, 0.34f, sx = 0.78f, sy = 1.35f, sz = 0.45f, rings = 6, sectors = 8, rgb = 0x05070E)
+        return this
+    }
+
     fun build(dynamic: Boolean = false): GlMesh =
         GlMesh.create(verts.toArray(), idxs.toArray(), dynamic)
 }

@@ -106,7 +106,10 @@ data class WtpScene(
     val riverFoam: GlMesh,
     val basinWater: GlMesh,
     val trunksRocks: GlMesh,
+    val treeTrunks: GlMesh,
     val foliage: GlMesh,
+    val pineFoliage: GlMesh,
+    val palmFoliage: GlMesh,
     val pipesWater: GlMesh,
     val pipesWaste: GlMesh,
     val lampBulbs: GlMesh,
@@ -132,35 +135,43 @@ data class WtpScene(
     val birdWingL: GlMesh,
     val birdWingR: GlMesh,
     val duckMesh: GlMesh,
-    val fishMesh: GlMesh,
+    val fishKoi: GlMesh,
+    val fishGold: GlMesh,
+    val fishSilver: GlMesh,
     val workerBody: GlMesh,
     val opBodyUtl: GlMesh,
     val opBodyWwt: GlMesh,
     val ghostMesh: GlMesh,
+    val ghostFaceMesh: GlMesh,
     val flagRedMesh: GlMesh,
     val flagWhiteMesh: GlMesh,
     val lampPositions: List<StreetLampPos>,
     val fishList: List<FishAnim>,
     val labelAnchors: List<LabelAnchor3D>,
+    val outfallPipeX: Float,
+    val outfallPipeY: Float,
     val riverOutfallX: Float,
     val riverOutfallZ: Float,
     val chimneyTop: Vec3f,
     val aerationBubbles: List<Vec3f>,
-    val outfallJet: GlMesh
+    val outfallCore: GlMesh,
+    val outfallFoam: GlMesh,
+    val outfallSplash: GlMesh
 ) {
     fun dispose() {
         listOf(
             skyDome, ground, hills, concrete, asphalt, paveMatte, roofMetal, steel,
             factoryWall, plasterWall, woodDeck, windows,
             signIndofood, signKantor, signSatpam, signPanel, signChemical,
-            riverMud, riverWater, riverFoam, basinWater, trunksRocks, foliage,
+            riverMud, riverWater, riverFoam, basinWater, trunksRocks, treeTrunks,
+            foliage, pineFoliage, palmFoliage,
             pipesWater, pipesWaste, lampBulbs, uvPanel, rotaryDrum,
             clarifierArm1, clarifierArm2, gateBoom, pumpStatic, unitSphere, unitRing,
             unitQuad, unitBillboard, flowRingMesh, selRingMesh,
             truckBody, truckDecal, truckWheel,
-            birdBody, birdWingL, birdWingR, duckMesh, fishMesh,
-            workerBody, opBodyUtl, opBodyWwt, ghostMesh,
-            flagRedMesh, flagWhiteMesh, outfallJet
+            birdBody, birdWingL, birdWingR, duckMesh, fishKoi, fishGold, fishSilver,
+            workerBody, opBodyUtl, opBodyWwt, ghostMesh, ghostFaceMesh,
+            flagRedMesh, flagWhiteMesh, outfallCore, outfallFoam, outfallSplash
         ).forEach { it.dispose() }
         pumpHandles.forEach {
             it.motorMesh.dispose()
@@ -197,7 +208,10 @@ object WtpSceneBuilder {
         val foamB = MeshBuilder()
         val bWaterB = MeshBuilder()
         val trunksB = MeshBuilder()
+        val barkB = MeshBuilder()
         val leafB = MeshBuilder()
+        val pineLeafB = MeshBuilder()
+        val palmLeafB = MeshBuilder()
         val pipeWB = MeshBuilder()
         val pipeWasteB = MeshBuilder()
         val lampB = MeshBuilder()
@@ -311,7 +325,7 @@ object WtpSceneBuilder {
             lampB.box(0.48f, 0.05f, 0.24f, lp.x + 0.62f, 4.71f, lp.z, 0xFFF5D8)
         }
 
-        // Lush Multi-Species Trees (245 trees: broadleaf canopies, conifers, & tropical palms)
+        // Lush Multi-Species Botanical Trees (alpha-cutout leafy canopies, tiered pine boughs, feathered arched palms)
         var treeCount = 0
         var tries = 0
         while (treeCount < 235 && tries < 2400) {
@@ -319,58 +333,116 @@ object WtpSceneBuilder {
             val tx = -88f + rng.nextFloat() * 176f
             val tz = -92f + rng.nextFloat() * 176f
             if (tx > -51f && tx < 44f && tz > -51f && tz < 49f) continue
-            val sc = 0.85f + rng.nextFloat() * 0.95f
+            val sc = 0.85f + rng.nextFloat() * 0.92f
             val kind = rng.nextFloat()
             when {
                 kind < 0.22f -> {
-                    // Conifer pine
-                    trunksB.cylinder(0.09f * sc, 0.19f * sc, 5.2f * sc, tx, 2.6f * sc, tz, 6, 0x5D4735)
-                    for (i in 0 until 6) {
-                        val u = i / 6f
-                        val r = (1.7f - u * 1.25f) * sc
-                        val y = (1.6f + u * 3.8f) * sc
-                        leafB.cylinder(0.06f, r, 1.55f * sc, tx, y, tz, 9, 0x2C5A30)
+                    // Conifer pine with tiered radial drooping feathered needle boughs
+                    barkB.cylinder(0.08f * sc, 0.21f * sc, 6.2f * sc, tx, 3.1f * sc, tz, 7, 0x8F765D)
+                    val tiers = 6
+                    for (t in 0 until tiers) {
+                        val u = t.toFloat() / (tiers - 1)
+                        val y = (1.65f + u * 4.15f) * sc
+                        val bLen = (2.35f - u * 1.55f) * sc
+                        val bWid = (1.35f - u * 0.72f) * sc
+                        val droop = (0.68f - u * 0.36f) * sc
+                        val boughs = if (u > 0.75f) 5 else 7
+                        val twist = t * 0.62f + treeCount * 0.31f
+                        for (k in 0 until boughs) {
+                            val a = twist + k * (2f * PI.toFloat() / boughs) + (rng.nextFloat() - 0.5f) * 0.22f
+                            val tint = if ((k + t) % 2 == 0) 0xCFE8D2 else 0xB8D8BE
+                            pineLeafB.pineBough(tx, y, tz, a, bLen, bWid, droop, tint)
+                        }
                     }
                 }
-                kind < 0.34f -> {
-                    // Tropical palm
-                    val h = (4.6f + rng.nextFloat() * 1.4f) * sc
-                    trunksB.segment(Vec3f(tx, 0f, tz), Vec3f(tx + 0.45f * sc, h, tz + 0.25f * sc), 0.16f * sc, 7, 0x7A5E42, caps = true)
-                    val topX = tx + 0.45f * sc; val topZ = tz + 0.25f * sc
-                    for (k in 0 until 7) {
-                        val a = k * (2f * PI.toFloat() / 7f) + treeCount * 0.4f
-                        val mid = Vec3f(topX + cos(a) * 1.2f * sc, h + 0.5f * sc, topZ + sin(a) * 1.2f * sc)
-                        val tip = Vec3f(topX + cos(a) * 2.5f * sc, h - 0.65f * sc, topZ + sin(a) * 2.5f * sc)
-                        leafB.segment(Vec3f(topX, h, topZ), mid, 0.12f * sc, 5, 0x4E862B, caps = true)
-                        leafB.segment(mid, tip, 0.08f * sc, 5, 0x3D6E24, caps = true)
+                kind < 0.36f -> {
+                    // Graceful curved coconut palm with ringed trunk, coconuts, & 11 feathered arched fronds
+                    val h = (4.9f + rng.nextFloat() * 1.5f) * sc
+                    val leanX = (rng.nextFloat() - 0.5f) * 1.1f * sc
+                    val leanZ = (rng.nextFloat() - 0.5f) * 1.1f * sc
+                    var prev = Vec3f(tx, 0f, tz)
+                    for (s in 1..4) {
+                        val u = s / 4f
+                        val curve = u * u
+                        val nxt = Vec3f(tx + leanX * curve, h * u, tz + leanZ * curve)
+                        barkB.segment(prev, nxt, (0.21f - u * 0.085f) * sc, 7, 0x9C866D, caps = s == 4)
+                        prev = nxt
+                    }
+                    // Small cluster of coconuts under crown
+                    for (cn in 0 until 3) {
+                        val ca = cn * 2.09f + treeCount
+                        matteB.sphere(0.14f * sc, prev.x + cos(ca) * 0.16f * sc, prev.y - 0.16f * sc, prev.z + sin(ca) * 0.16f * sc, rings = 5, sectors = 6, rgb = 0x5B6E2A)
+                    }
+                    val fronds = 11
+                    for (k in 0 until fronds) {
+                        val a = k * (2f * PI.toFloat() / fronds) + treeCount * 0.45f
+                        val isUpper = k % 3 == 0
+                        val len = (if (isUpper) 2.55f else 3.25f) * sc
+                        val wid = (if (isUpper) 1.05f else 1.25f) * sc
+                        val lift = (if (isUpper) 1.25f else 0.72f) * sc
+                        val droop = (if (isUpper) 1.05f else 1.95f) * sc
+                        val tint = if (isUpper) 0xE6F6D0 else 0xC8E4B6
+                        palmLeafB.palmFrond(prev.x, prev.y, prev.z, a, len, wid, lift, droop, tint)
                     }
                 }
                 else -> {
-                    // Rich multi-cluster broadleaf tree
-                    val th = (2.3f + rng.nextFloat() * 0.8f) * sc
-                    val colHex = when (treeCount % 4) {
-                        0 -> 0x447430
-                        1 -> 0x548536
-                        2 -> 0x34602B
-                        else -> 0x5F8E3B
+                    // Branching broadleaf tree with furrowed bark limbs + multi-card alpha-cutout leafy crown
+                    val th = (2.4f + rng.nextFloat() * 0.9f) * sc
+                    val forkY = th * 0.74f
+                    val colTint = when (treeCount % 4) {
+                        0 -> 0xDDF2CC
+                        1 -> 0xEEF8D4
+                        2 -> 0xC4E2BC
+                        else -> 0xE2F0BE
                     }
-                    trunksB.cylinder(0.12f * sc, 0.26f * sc, th, tx, th * 0.5f, tz, 7, 0x624A37)
-                    val ccY = th + 1.2f * sc
-                    leafB.sphere(1.55f * sc, tx, ccY, tz, sy = 0.86f, rings = 7, sectors = 10, rgb = colHex, organicSeed = treeCount * 1.7f, topTintHex = 0x7CAE4C)
-                    for (b in 0 until 5) {
-                        val ang = b * 1.26f + rng.nextFloat() * 0.6f
-                        val dist = (0.9f + rng.nextFloat() * 0.35f) * sc
-                        leafB.sphere(1.0f * sc, tx + cos(ang) * dist, ccY + (rng.nextFloat() - 0.25f) * 0.78f * sc, tz + sin(ang) * dist, sy = 0.82f, rings = 6, sectors = 8, rgb = colHex, organicSeed = (treeCount + b) * 2.1f, topTintHex = 0x7CAE4C)
+                    barkB.cylinder(0.15f * sc, 0.28f * sc, th, tx, th * 0.5f, tz, 7, 0x927860)
+                    // 3 diverging structural main branches
+                    for (br in 0 until 3) {
+                        val ba = br * 2.094f + treeCount * 0.55f
+                        val bEnd = Vec3f(tx + cos(ba) * 1.15f * sc, th + 1.05f * sc, tz + sin(ba) * 1.15f * sc)
+                        barkB.segment(Vec3f(tx, forkY, tz), bEnd, 0.095f * sc, 5, 0x8A7058, caps = true)
+                        // Outer leafy cluster cards anchored around each limb tip
+                        for (cIdx in 0 until 4) {
+                            val yaw = ba + cIdx * 1.57f + rng.nextFloat() * 0.45f
+                            val pitch = -0.35f + rng.nextFloat() * 0.7f
+                            val roll = (rng.nextFloat() - 0.5f) * 0.6f
+                            val cw = (2.05f + rng.nextFloat() * 0.75f) * sc
+                            leafB.foliageCard(
+                                bEnd.x + cos(yaw) * 0.25f * sc,
+                                bEnd.y + 0.35f * sc + (rng.nextFloat() - 0.3f) * 0.55f * sc,
+                                bEnd.z + sin(yaw) * 0.25f * sc,
+                                cw, cw * 0.92f,
+                                yaw, pitch, roll,
+                                bend = 0.35f, tintRgb = colTint, shadeBot = 0.56f
+                            )
+                        }
+                    }
+                    // Central upper crown cards for lush top silhouette
+                    for (top in 0 until 4) {
+                        val yaw = top * 0.785f + treeCount * 0.37f
+                        val cw = (2.45f + rng.nextFloat() * 0.65f) * sc
+                        leafB.foliageCard(
+                            tx + (rng.nextFloat() - 0.5f) * 0.45f * sc,
+                            th + 1.95f * sc,
+                            tz + (rng.nextFloat() - 0.5f) * 0.45f * sc,
+                            cw, cw * 0.88f,
+                            yaw, -0.55f + rng.nextFloat() * 0.35f, (rng.nextFloat() - 0.5f) * 0.4f,
+                            bend = 0.32f, tintRgb = colTint, shadeBot = 0.66f
+                        )
                     }
                 }
             }
             treeCount++
         }
 
-        // Ornamental manicured hedges framing Kantor & Gate entrance
+        // Manicured ornamental hedges framing Kantor & Gate entrance (solid core + leafy alpha sprigs)
         listOf(-9f to 36.2f, -6.5f to 36.2f, -1.5f to 36.2f, 1f to 36.2f, -11.5f to 24.5f, 3.5f to 24.5f).forEach { (hx, hz) ->
             concB.box(2.1f, 0.36f, 0.85f, hx, 0.18f, hz, 0xC8C6BE)
-            leafB.box(1.9f, 0.52f, 0.68f, hx, 0.56f, hz, 0x3C6E2E)
+            matteB.box(1.85f, 0.46f, 0.62f, hx, 0.52f, hz, 0x264B20)
+            for (k in -1..1) {
+                leafB.foliageCard(hx + k * 0.62f, 0.62f, hz + 0.30f, 0.95f, 0.75f, 0f, -0.15f, 0f, 0.2f, 0xCBE8BA, 0.65f)
+                leafB.foliageCard(hx + k * 0.62f, 0.62f, hz - 0.30f, 0.95f, 0.75f, PI.toFloat(), -0.15f, 0f, 0.2f, 0xCBE8BA, 0.65f)
+            }
         }
 
         // Detailed Stainless Steel Tank builder (stepped base, weld rings, domed roof, hatch, breather, sight gauge, caged ladder, railing)
@@ -887,19 +959,17 @@ object WtpSceneBuilder {
             trunksB.sphere(rs, rx, rs * 0.18f, p.second, sy = 0.56f, sz = 0.85f, rings = 6, sectors = 8, rgb = 0x7A7D78, organicSeed = it * 1.9f)
         }
 
-        // Lush banana plants along riverbank
+        // Lush tropical riverside plants with arched feathered fronds (no stick segments!)
         for (i in 0 until 18) {
             val pz = -54f + i * 6.0f
             if (abs(pz - 10f) < 4.5f) continue
             val side = if (i % 2 == 0) 1f else -1f
             val bx = riverCenterX(pz) + side * (5.4f + rng.nextFloat() * 1.7f)
-            val bh = 2.2f + rng.nextFloat() * 0.6f
-            leafB.cylinder(0.11f, 0.18f, bh, bx, bh * 0.5f, pz, 7, 0x628A38)
-            for (k in 0 until 6) {
-                val a = k * (2f * PI.toFloat() / 6f) + i * 0.5f
-                val tipX = bx + cos(a) * 1.95f
-                val tipZ = pz + sin(a) * 1.95f
-                leafB.segment(Vec3f(bx, bh, pz), Vec3f(tipX, bh - 0.38f, tipZ), 0.16f, 5, 0x4B8628, caps = true)
+            val bh = 1.65f + rng.nextFloat() * 0.65f
+            barkB.cylinder(0.08f, 0.14f, bh, bx, bh * 0.5f, pz, 6, 0x6E8440)
+            for (k in 0 until 7) {
+                val a = k * (2f * PI.toFloat() / 7f) + i * 0.55f
+                palmLeafB.palmFrond(bx, bh, pz, a, 1.95f, 0.92f, 0.72f, 1.15f, if (k % 2 == 0) 0xD8F2B8 else 0xBBE29E)
             }
         }
 
@@ -933,14 +1003,28 @@ object WtpSceneBuilder {
         trunksB.cylinder(0.08f, 0.08f, 0.9f, angX + 0.55f, 0.1f, -6.5f, 6, 0x5A4028)
         trunksB.cylinder(0.08f, 0.08f, 0.9f, angX + 0.55f, 0.1f, -5.5f, 6, 0x5A4028)
 
-        // Concrete outfall headwall at Z2 (-26)
+        // Concrete outfall headwall + flanged steel discharge pipe + dual-layer parabolic waterfall
         val outEdgeX = riverCenterX(Z2) - (3.45f + 0.5f * sin(Z2 / 9f))
-        concB.box(0.62f, 1.55f, 2.4f, outEdgeX - 1.1f, 0.72f, Z2, 0xBAB8B0, tile = 2f)
-        val outJet = MeshBuilder().segment(
-            Vec3f(outEdgeX + 0.15f, 0.85f, Z2),
-            Vec3f(outEdgeX + 1.38f, 0.10f, Z2),
-            0.14f, 10, 0xD8F4FF, caps = true
-        ).build()
+        val outPipeTipX = outEdgeX + 0.38f
+        val outPipeY = 0.92f
+        val outLandX = outPipeTipX + 1.58f
+        concB.box(0.75f, 1.72f, 2.65f, outEdgeX - 0.95f, 0.78f, Z2, 0xBAB8B0, tile = 2f)
+        // Wing walls framing discharge apron
+        concB.box(1.1f, 1.05f, 0.28f, outEdgeX - 0.32f, 0.45f, Z2 - 1.18f, 0xB2B0A8, tile = 2f)
+        concB.box(1.1f, 1.05f, 0.28f, outEdgeX - 0.32f, 0.45f, Z2 + 1.18f, 0xB2B0A8, tile = 2f)
+        // Protruding flanged steel effluent pipe lip
+        steelB.cylinder(0.22f, 0.22f, 1.35f, outPipeTipX - 0.62f, outPipeY, Z2, 16, 0x5B6674, axis = 'x')
+        steelB.torus(0.26f, 0.045f, outPipeTipX - 0.02f, outPipeY, Z2, 16, 6, 0x3D4652, axis = 'x')
+
+        val outCore = MeshBuilder()
+            .waterfallArc(outPipeTipX - 0.05f, outPipeY, Z2, reachX = 1.62f, endY = 0.02f, rStart = 0.17f, rEnd = 0.36f, segs = 16, sides = 14, rgb = 0xC6ECFF, vTile = 2.2f)
+            .build()
+        val outFoam = MeshBuilder()
+            .waterfallArc(outPipeTipX - 0.02f, outPipeY + 0.02f, Z2, reachX = 1.66f, endY = 0.01f, rStart = 0.20f, rEnd = 0.48f, segs = 16, sides = 14, rgb = 0xFFFFFF, vTile = 3.0f)
+            .build()
+        val outSplash = MeshBuilder()
+            .sphere(0.62f, 0f, 0f, 0f, sx = 1.25f, sy = 0.38f, sz = 1.45f, rings = 8, sectors = 14, rgb = 0xEAF8FF, organicSeed = 4.2f)
+            .build()
 
         // 9. PROCESS PIPES + STRUCTURAL STEEL PIPE RACK PORTALS
         steelB.pipeRackPortal(6f, ZC, 1.4f, 0.9f, axisX = false)
@@ -1074,10 +1158,10 @@ object WtpSceneBuilder {
         duckB.box(0.17f, 0.07f, 0.1f, 0.43f, 0.33f, 0f, 0xF08A1D)
         val duckMesh = duckB.build()
 
-        val fishB = MeshBuilder()
-        fishB.sphere(0.18f, 0f, 0f, 0f, sx = 2.15f, sy = 0.85f, sz = 0.48f, rings = 6, sectors = 8, rgb = 0xFF7A1A)
-        fishB.box(0.23f, 0.26f, 0.04f, -0.41f, 0f, 0f, 0xFF8A2E)
-        val fishMesh = fishB.build()
+        // 3 sculpted koi/river fish species with streamlined body, forked tail, dorsal & pectoral fins
+        val fishKoi = MeshBuilder().koiFish(0xF6F2EC, 0xEA4A1D, 0xFFD9C2).build()
+        val fishGold = MeshBuilder().koiFish(0xF68B1E, 0xB82818, 0xFFE29A).build()
+        val fishSilver = MeshBuilder().koiFish(0x7DA8C4, 0x3D627E, 0xB8D8EA).build()
 
         fun buildHuman(vestHex: Int, helmetHex: Int): GlMesh {
             val hb = MeshBuilder()
@@ -1096,18 +1180,17 @@ object WtpSceneBuilder {
         val opBodyUtl = buildHuman(0x2F86EE, 0xF4F4EE)
         val opBodyWwt = buildHuman(0xE8731C, 0xF2C200)
 
-        val ghostB = MeshBuilder()
-        ghostB.cylinder(0.24f, 0.55f, 1.35f, 0f, 0.7f, 0f, 12, 0xE6F6FF)
-        ghostB.sphere(0.28f, 0f, 1.4f, 0f, rings = 7, sectors = 10, rgb = 0xE6F6FF)
-        val ghostMesh = ghostB.build()
+        // Sculpted tattered river spirit shroud + sunken hollow eyes/mouth (night easter egg!)
+        val ghostMesh = MeshBuilder().ghostShroud(0xDCF2FF).build()
+        val ghostFaceMesh = MeshBuilder().ghostFace().build()
 
-        val fishList = (0 until 12).map { i ->
+        val fishList = (0 until 16).map { i ->
             FishAnim(
-                baseZ = -34f + rng.nextFloat() * 42f,
-                offX = (rng.nextFloat() - 0.5f) * 3.5f,
-                speed = (0.6f + rng.nextFloat() * 0.9f) * (if (i % 2 == 0) 1f else -1f),
+                baseZ = -34f + rng.nextFloat() * 44f,
+                offX = (rng.nextFloat() - 0.5f) * 3.8f,
+                speed = (0.55f + rng.nextFloat() * 0.85f) * (if (i % 2 == 0) 1f else -1f),
                 phase = rng.nextFloat() * 6.28f,
-                scale = 0.7f + rng.nextFloat() * 0.55f
+                scale = 0.72f + rng.nextFloat() * 0.52f
             )
         }
 
@@ -1157,7 +1240,10 @@ object WtpSceneBuilder {
             riverFoam = foamB.build(),
             basinWater = bWaterB.build(),
             trunksRocks = trunksB.build(),
+            treeTrunks = barkB.build(),
             foliage = leafB.build(),
+            pineFoliage = pineLeafB.build(),
+            palmFoliage = palmLeafB.build(),
             pipesWater = pipeWB.build(),
             pipesWaste = pipeWasteB.build(),
             lampBulbs = lampB.build(),
@@ -1183,21 +1269,28 @@ object WtpSceneBuilder {
             birdWingL = birdWingL,
             birdWingR = birdWingR,
             duckMesh = duckMesh,
-            fishMesh = fishMesh,
+            fishKoi = fishKoi,
+            fishGold = fishGold,
+            fishSilver = fishSilver,
             workerBody = workerBody,
             opBodyUtl = opBodyUtl,
             opBodyWwt = opBodyWwt,
             ghostMesh = ghostMesh,
+            ghostFaceMesh = ghostFaceMesh,
             flagRedMesh = flagRedMesh,
             flagWhiteMesh = flagWhiteMesh,
             lampPositions = lampPositions,
             fishList = fishList,
             labelAnchors = labels,
-            riverOutfallX = outEdgeX + 1.38f,
+            outfallPipeX = outPipeTipX,
+            outfallPipeY = outPipeY,
+            riverOutfallX = outLandX,
             riverOutfallZ = Z2,
             chimneyTop = chimneyTop,
             aerationBubbles = bubbles,
-            outfallJet = outJet
+            outfallCore = outCore,
+            outfallFoam = outFoam,
+            outfallSplash = outSplash
         )
     }
 }

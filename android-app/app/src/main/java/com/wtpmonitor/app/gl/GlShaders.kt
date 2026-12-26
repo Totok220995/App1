@@ -60,6 +60,7 @@ uniform float uWindStrength;
 uniform float uClothFlag;
 
 out vec3 vWorldPos;
+out vec3 vLocalPos;
 out vec3 vNormal;
 out vec2 vUv;
 out vec3 vColor;
@@ -68,20 +69,39 @@ out vec4 vShadowPos;
 void main() {
     vec3 p = aPos;
     vec3 n = aNormal;
-    if (uClothFlag > 0.5) {
+    if (uClothFlag > 0.5 && uClothFlag < 1.5) {
+        // Mode 1: Waving cloth flag
         float wgt = clamp(aUv.x, 0.0, 1.0);
         float w1 = sin(aUv.x * 7.5 - uTime * 5.2) * 0.16 * wgt;
         float w2 = cos(aUv.x * 13.0 - uTime * 7.4 + aUv.y * 2.5) * 0.055 * wgt;
         p.z += w1 + w2;
         p.y += sin(aUv.x * 4.5 - uTime * 3.1) * 0.03 * wgt;
         n = normalize(vec3(-0.35 * wgt * cos(aUv.x * 7.5 - uTime * 5.2), 0.0, 1.0));
+    } else if (uClothFlag > 1.5 && uClothFlag < 2.5) {
+        // Mode 2: Living fish S-curve swimming undulation along +X head -> -X tail
+        float back = clamp((0.36 - p.x) / 0.92, 0.0, 1.0);
+        float amp = back * back * 0.145;
+        float ph = uTime * 9.5 + p.x * 5.8;
+        p.z += sin(ph) * amp;
+    } else if (uClothFlag > 2.5) {
+        // Mode 3: Eerie river ghost billowing tattered shroud
+        float f = clamp(1.0 - p.y / 2.42, 0.0, 1.0);
+        float ang = atan(p.z, p.x);
+        float sway = sin(uTime * 1.9 + p.y * 2.3) * 0.16 * f * f;
+        float flutter = sin(uTime * 2.9 + ang * 4.0 + p.y * 3.2) * 0.055 * f;
+        p.x += sway + flutter;
+        p.z += cos(uTime * 1.45 + p.y * 2.1) * 0.10 * f * f;
+        float breathe = 1.0 + 0.045 * sin(uTime * 2.1 + p.y * 3.8) * f;
+        p.x *= breathe;
+        p.z *= breathe;
     }
+    vLocalPos = p;
     vec4 world = uModel * vec4(p, 1.0);
     if (uWindStrength > 0.001) {
-        float h = max(0.0, p.y - 0.7);
-        float ph = world.x * 0.23 + world.z * 0.19;
-        world.x += sin(uTime * 1.4 + ph + p.y * 0.35) * uWindStrength * h;
-        world.z += cos(uTime * 1.1 + ph * 1.25) * uWindStrength * 0.65 * h;
+        float h = max(0.0, p.y - 0.8);
+        float ph = world.x * 0.24 + world.z * 0.19;
+        world.x += sin(uTime * 1.55 + ph + p.y * 0.35) * uWindStrength * h;
+        world.z += cos(uTime * 1.2 + ph * 1.25) * uWindStrength * 0.65 * h;
     }
     vWorldPos = world.xyz;
     vNormal = normalize(mat3(uModel) * n);
@@ -96,6 +116,7 @@ void main() {
 precision highp float;
 
 in vec3 vWorldPos;
+in vec3 vLocalPos;
 in vec3 vNormal;
 in vec2 vUv;
 in vec3 vColor;
@@ -122,11 +143,13 @@ uniform float uFogFar;
 uniform vec3 uTint;
 uniform vec3 uEmissive;
 uniform float uAlpha;
+uniform float uAlphaCutout;
 uniform float uRoughness;
 uniform float uMetallic;
 uniform float uNormalStrength;
 uniform float uMacroVar;
 uniform float uIsWater;
+uniform float uIsGhost;
 uniform float uSubsurface;
 uniform float uContactAO;
 uniform float uExposure;
@@ -235,6 +258,31 @@ vec3 fresnelSchlick(float cosTheta, vec3 f0) {
 
 void main() {
     vec4 tex = texture(uTex, vUv);
+    if (uAlphaCutout > 0.01 && tex.a < uAlphaCutout) {
+        discard;
+    }
+
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(uCamPos - vWorldPos);
+    if (dot(N, V) < 0.0) N = -N;
+
+    // Eerie translucent river spirit Fresnel rim-glow shader (matches original HTML look!)
+    if (uIsGhost > 0.5) {
+        float fres = pow(1.0 - abs(dot(N, V)), 1.65);
+        float mistFade = smoothstep(-0.04, 0.92, vLocalPos.y);
+        float wispy = 0.85 + 0.15 * sin(vLocalPos.y * 8.0 - uTime * 3.6 + atan(vLocalPos.z, vLocalPos.x) * 3.0);
+        float outA = uAlpha * (0.14 + 0.86 * fres) * mistFade * wispy;
+        vec3 spiritCol = mix(vec3(0.45, 0.72, 0.88), vec3(0.88, 0.98, 1.0), fres) * (0.85 + 0.95 * fres);
+        vec3 linGhost = pow(spiritCol, vec3(2.2)) * uExposure;
+        if (uHdrMode > 0.5) {
+            fragColor = vec4(linGhost, outA);
+        } else {
+            vec3 mapped = (linGhost * (2.51 * linGhost + 0.03)) / (linGhost * (2.43 * linGhost + 0.59) + 0.14);
+            fragColor = vec4(pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2)), outA);
+        }
+        return;
+    }
+
     vec3 albedoSrgb = tex.rgb * vColor * uTint;
 
     // World macro color variation breaks repeating tile look on huge grass fields
@@ -248,14 +296,31 @@ void main() {
 
     vec3 base = pow(max(albedoSrgb, vec3(0.0001)), vec3(2.2));
 
-    vec3 N = normalize(vNormal);
-    vec3 V = normalize(uCamPos - vWorldPos);
-    if (dot(N, V) < 0.0) N = -N;
-
     float rough = clamp(uRoughness, 0.05, 1.0);
     float metal = clamp(uMetallic, 0.0, 1.0);
 
-    // Tangent-space normal mapping (or dual-scrolling animated wave normals for water!)
+    // Animated falling waterfall stream mode (uIsWater = 2.0)
+    if (uIsWater > 1.5) {
+        vec2 s1 = vec2(vUv.x, vUv.y - uTime * 2.45);
+        vec2 s2 = vec2(vUv.x * 1.45 + 0.3, vUv.y * 1.35 - uTime * 3.15);
+        float f1 = texture(uTex, s1).a;
+        float f2 = texture(uTex, s2).a;
+        vec3 c1 = texture(uTex, s1).rgb;
+        float streak = clamp(f1 * 0.62 + f2 * 0.58, 0.0, 1.0);
+        float edgeGlow = pow(1.0 - abs(dot(N, V)), 2.2);
+        vec3 waterCol = mix(vec3(0.32, 0.72, 0.88), vec3(0.95, 0.99, 1.0), clamp(streak * 0.85 + edgeGlow * 0.45, 0.0, 1.0)) * c1;
+        vec3 linStr = pow(waterCol, vec3(2.2)) * (0.55 + 0.65 * uLightIntensity + uNightFactor * 0.45) * uExposure;
+        float strA = uAlpha * clamp(0.42 + streak * 0.52 + edgeGlow * 0.25, 0.0, 0.95);
+        if (uHdrMode > 0.5) {
+            fragColor = vec4(linStr, strA);
+        } else {
+            vec3 mapped = (linStr * (2.51 * linStr + 0.03)) / (linStr * (2.43 * linStr + 0.59) + 0.14);
+            fragColor = vec4(pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2)), strA);
+        }
+        return;
+    }
+
+    // Tangent-space normal mapping (or dual-scrolling animated wave normals for river/basin water)
     if (uIsWater > 0.5) {
         vec2 wuv1 = vWorldPos.xz * 0.19 + vec2(uTime * 0.028, -uTime * 0.075);
         vec2 wuv2 = vWorldPos.xz * 0.33 + vec2(-uTime * 0.035, -uTime * 0.055);
@@ -355,16 +420,25 @@ void main() {
 
     const val SHADOW_VS = """#version 300 es
 layout(location = 0) in vec3 aPos;
+layout(location = 2) in vec2 aUv;
 uniform mat4 uModel;
 uniform mat4 uLightVP;
+out vec2 vUv;
 void main() {
+    vUv = aUv;
     gl_Position = uLightVP * uModel * vec4(aPos, 1.0);
 }
 """
 
     const val SHADOW_FS = """#version 300 es
 precision mediump float;
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform float uAlphaCutout;
 void main() {
+    if (uAlphaCutout > 0.01 && texture(uTex, vUv).a < uAlphaCutout) {
+        discard;
+    }
 }
 """
 
@@ -439,11 +513,20 @@ void main() {
     float s = max(dot(v, L), 0.0);
     c += uSunColor * uGlowAmt * (pow(s, 7.0) * 0.58 * (1.0 - y * 0.42) + pow(s, 2.2) * 0.16 * (1.0 - y * 0.6));
 
-    // Night twinkling stars
+    // Crisp circular twinkling pinpoints for night sky stars
     if (uStarsAmt > 0.01 && v.y > 0.0) {
-        float r = hash3(floor(v * 380.0));
-        float tw = 0.6 + 0.4 * sin(uTime * 2.1 + r * 85.0);
-        c += vec3(0.86, 0.93, 1.0) * smoothstep(0.9962, 1.0, r) * tw * uStarsAmt * smoothstep(0.04, 0.34, v.y);
+        vec3 sv = v * 210.0;
+        vec3 cell = floor(sv);
+        vec3 f = fract(sv) - 0.5;
+        float r = hash3(cell);
+        if (r > 0.985) {
+            vec3 off = vec3(hash3(cell + 1.7), hash3(cell + 3.1), hash3(cell + 5.3)) - 0.5;
+            float d = length(f - off * 0.45);
+            float star = smoothstep(0.26, 0.03, d);
+            float tw = 0.65 + 0.35 * sin(uTime * 2.2 + r * 95.0);
+            float mag = smoothstep(0.985, 1.0, r) * 0.85 + 0.25;
+            c += vec3(0.86, 0.93, 1.0) * star * mag * tw * uStarsAmt * smoothstep(0.04, 0.32, v.y);
+        }
     }
 
     // Layered volumetric-feeling clouds with sun-lit rims

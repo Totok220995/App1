@@ -123,14 +123,14 @@ class WtpGlRenderer(
     private var lLightInt = -1; private var lHemiSky = -1; private var lHemiGnd = -1
     private var lHemiInt = -1; private var lFogCol = -1; private var lSunGlow = -1
     private var lFogNear = -1; private var lFogFar = -1
-    private var lTint = -1; private var lEmissive = -1; private var lAlpha = -1
+    private var lTint = -1; private var lEmissive = -1; private var lAlpha = -1; private var lAlphaCut = -1
     private var lRough = -1; private var lMetal = -1; private var lNormalStr = -1
-    private var lMacro = -1; private var lWater = -1; private var lSubsurf = -1
+    private var lMacro = -1; private var lWater = -1; private var lIsGhost = -1; private var lSubsurf = -1
     private var lContactAO = -1; private var lExposure = -1; private var lNightFactor = -1
     private var lHdrMode = -1
 
     // SHADOW uniforms
-    private var sModel = -1; private var sLightVP = -1
+    private var sModel = -1; private var sLightVP = -1; private var sTex = -1; private var sAlphaCut = -1
 
     // SKY uniforms
     private var kViewProj = -1; private var kCamPos = -1; private var kSunDir = -1
@@ -386,11 +386,13 @@ class WtpGlRenderer(
         lTint = GLES30.glGetUniformLocation(litProg, "uTint")
         lEmissive = GLES30.glGetUniformLocation(litProg, "uEmissive")
         lAlpha = GLES30.glGetUniformLocation(litProg, "uAlpha")
+        lAlphaCut = GLES30.glGetUniformLocation(litProg, "uAlphaCutout")
         lRough = GLES30.glGetUniformLocation(litProg, "uRoughness")
         lMetal = GLES30.glGetUniformLocation(litProg, "uMetallic")
         lNormalStr = GLES30.glGetUniformLocation(litProg, "uNormalStrength")
         lMacro = GLES30.glGetUniformLocation(litProg, "uMacroVar")
         lWater = GLES30.glGetUniformLocation(litProg, "uIsWater")
+        lIsGhost = GLES30.glGetUniformLocation(litProg, "uIsGhost")
         lSubsurf = GLES30.glGetUniformLocation(litProg, "uSubsurface")
         lContactAO = GLES30.glGetUniformLocation(litProg, "uContactAO")
         lExposure = GLES30.glGetUniformLocation(litProg, "uExposure")
@@ -399,6 +401,8 @@ class WtpGlRenderer(
 
         sModel = GLES30.glGetUniformLocation(shadowProg, "uModel")
         sLightVP = GLES30.glGetUniformLocation(shadowProg, "uLightVP")
+        sTex = GLES30.glGetUniformLocation(shadowProg, "uTex")
+        sAlphaCut = GLES30.glGetUniformLocation(shadowProg, "uAlphaCutout")
 
         kViewProj = GLES30.glGetUniformLocation(skyProg, "uViewProj")
         kCamPos = GLES30.glGetUniformLocation(skyProg, "uCamPos")
@@ -663,6 +667,9 @@ class WtpGlRenderer(
             GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
             GLES30.glUseProgram(shadowProg)
             GLES30.glUniformMatrix4fv(sLightVP, 1, false, lightVPM, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glUniform1i(sTex, 0)
+            GLES30.glUniform1f(sAlphaCut, 0f)
             GLES30.glColorMask(false, false, false, false)
             GLES30.glDepthMask(true)
             GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
@@ -676,13 +683,23 @@ class WtpGlRenderer(
             drawShadowId(sc.plasterWall)
             drawShadowId(sc.woodDeck)
             drawShadowId(sc.trunksRocks)
-            drawShadowId(sc.foliage)
+            drawShadowId(sc.treeTrunks)
             drawShadowId(sc.pumpStatic)
             if (!xrayPipes) {
                 drawShadowId(sc.pipesWater)
                 drawShadowId(sc.pipesWaste)
             }
             sc.pumpHandles.forEach { drawShadowId(it.motorMesh) }
+
+            // Alpha-cutout dappled leaf/needle/palm-frond shadows!
+            GLES30.glUniform1f(sAlphaCut, 0.44f)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tx.leafCluster)
+            drawShadowId(sc.foliage)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tx.pineBough)
+            drawShadowId(sc.pineFoliage)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tx.palmFrond)
+            drawShadowId(sc.palmFoliage)
+            GLES30.glUniform1f(sAlphaCut, 0f)
 
             setTransRot(3f, 1.72f, -38f, 0f, 1f, 0f, 0f)
             if (infOn) Matrix.rotateM(modelM, 0, elapsed * 58f, 1f, 0f, 0f)
@@ -750,8 +767,12 @@ class WtpGlRenderer(
         drawLit(sc.plasterWall, tx.plaster.albedo, tx.plaster.normal, nStr = 0.55f, rough = 0.86f, metal = 0f, ao = 0.85f)
         drawLit(sc.woodDeck, tx.woodPlank.albedo, tx.woodPlank.normal, nStr = 1.0f, rough = 0.82f, metal = 0f)
         drawLit(sc.riverMud, tx.mud.albedo, tx.mud.normal, nStr = 1.1f, rough = 0.76f, metal = 0f)
-        drawLit(sc.trunksRocks, tx.mud.albedo, tx.mud.normal, nStr = 0.55f, rough = 0.90f, metal = 0f)
-        drawLit(sc.foliage, tx.white, tx.flatNormal, nStr = 0f, rough = 0.82f, metal = 0f, wind = 0.042f, subsurf = 0.68f)
+        drawLit(sc.trunksRocks, tx.mud.albedo, tx.mud.normal, nStr = 0.72f, rough = 0.90f, metal = 0f)
+        drawLit(sc.treeTrunks, tx.bark.albedo, tx.bark.normal, nStr = 1.05f, rough = 0.92f, metal = 0f)
+        // Alpha-cutout botanical foliage (double-sided, matte, backlit translucency, wind sway)
+        drawLit(sc.foliage, tx.leafCluster, tx.flatNormal, nStr = 0f, rough = 0.86f, metal = 0f, alphaCut = 0.42f, wind = 0.044f, subsurf = 0.72f)
+        drawLit(sc.pineFoliage, tx.pineBough, tx.flatNormal, nStr = 0f, rough = 0.86f, metal = 0f, alphaCut = 0.40f, wind = 0.032f, subsurf = 0.58f)
+        drawLit(sc.palmFoliage, tx.palmFrond, tx.flatNormal, nStr = 0f, rough = 0.78f, metal = 0f, alphaCut = 0.40f, wind = 0.068f, subsurf = 0.82f)
         drawLit(sc.pumpStatic, tx.steelPlate.albedo, tx.steelPlate.normal, nStr = 0.4f, rough = 0.36f, metal = 0.56f, ao = 0.4f)
 
         // Reflective windows (warm glowing office interiors at dusk/night)
@@ -920,19 +941,33 @@ class WtpGlRenderer(
             Matrix.rotateM(modelM, 0, -90f, 0f, 1f, 0f)
             drawLit(sc.duckMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.7f, metal = 0f, model = modelM)
         }
+        // Sculpted koi/carp/silver river fish swimming with real S-curve tail whip + graceful leaps!
         sc.fishList.forEachIndexed { idx, f ->
-            val zPos = -38f + ((f.baseZ + 38f + elapsed * f.speed * 1.8f) % 68f + 68f) % 68f
-            val xPos = WtpSceneBuilder.riverCenterX(zPos) + f.offX * 0.72f
-            val jumpCycle = sin(elapsed * 1.15f + f.phase)
-            val jumpY = if (jumpCycle > 0.85f) (jumpCycle - 0.85f) * 4.4f else -0.02f
-            if (jumpY > -0.01f) {
-                Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, xPos, 0.07f + jumpY, zPos)
-                Matrix.rotateM(modelM, 0, if (f.speed > 0) -90f else 90f, 0f, 1f, 0f)
-                Matrix.rotateM(modelM, 0, cos(elapsed * 4f + idx) * 28f, 0f, 0f, 1f)
-                Matrix.scaleM(modelM, 0, f.scale, f.scale, f.scale)
-                drawLit(sc.fishMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.22f, metal = 0.2f, model = modelM)
+            val zRaw = f.baseZ + elapsed * f.speed * 1.45f
+            val zPos = -38f + ((zRaw + 38f) % 68f + 68f) % 68f
+            val meander = sin(elapsed * 0.75f + f.phase) * 0.55f
+            val xPos = WtpSceneBuilder.riverCenterX(zPos) + f.offX * 0.62f + meander
+            val headingYaw = if (f.speed > 0) -90f else 90f
+            val driftYaw = cos(elapsed * 0.75f + f.phase) * 18f * (if (f.speed > 0) -1f else 1f)
+
+            // Occasional playful parabolic leap out of water
+            val cycle = (elapsed * 0.34f + f.phase) % 1f
+            val isLeap = (idx % 3 == 0) && cycle > 0.76f
+            val leapU = if (isLeap) (cycle - 0.76f) / 0.24f else 0f
+            val yPos = if (isLeap) 0.02f + sin(leapU * PI.toFloat()) * 0.78f else 0.005f
+            val pitchDeg = if (isLeap) cos(leapU * PI.toFloat()) * 42f else 0f
+
+            val mesh = when (idx % 3) {
+                0 -> sc.fishKoi
+                1 -> sc.fishGold
+                else -> sc.fishSilver
             }
+            Matrix.setIdentityM(modelM, 0)
+            Matrix.translateM(modelM, 0, xPos, yPos, zPos)
+            Matrix.rotateM(modelM, 0, headingYaw + driftYaw, 0f, 1f, 0f)
+            Matrix.rotateM(modelM, 0, pitchDeg, 0f, 0f, 1f)
+            Matrix.scaleM(modelM, 0, f.scale, f.scale, f.scale)
+            drawLit(mesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.20f, metal = 0.16f, cloth = 2f, model = modelM)
         }
 
         // Patrolling workers & active shift operator
@@ -985,27 +1020,50 @@ class WtpGlRenderer(
         drawLit(sc.riverFoam, tx.foam, tx.flatNormal, nStr = 0f, rough = 0.7f, metal = 0f, alpha = 0.65f, uvOffsetSet = true)
         GLES30.glUniform2f(lUvOff, elapsed * 0.06f, elapsed * 0.05f)
         drawLit(sc.basinWater, tx.white, tx.waterNormal, nStr = 0.8f, rough = 0.10f, metal = 0.10f, alpha = 0.84f, isWater = 1f, uvOffsetSet = true)
+        // Dual-layer animated parabolic waterfall jet pouring from steel discharge pipe into river
         GLES30.glUniform2f(lUvOff, 0f, 0f)
-        drawLit(sc.outfallJet, tx.white, tx.flatNormal, nStr = 0f, rough = 0.25f, metal = 0f, alpha = 0.78f)
+        drawLit(sc.outfallCore, tx.streamFoam, tx.flatNormal, nStr = 0f, rough = 0.12f, metal = 0f, alpha = 0.86f, isWater = 2f)
+        drawLit(sc.outfallFoam, tx.streamFoam, tx.flatNormal, nStr = 0f, rough = 0.35f, metal = 0f, alpha = 0.72f, isWater = 2f)
+
+        // Churning white splash mound at waterfall impact point
+        val spPulse = 1f + sin(elapsed * 7.8f) * 0.12f
+        val spPulseZ = 1f + cos(elapsed * 6.2f) * 0.14f
+        Matrix.setIdentityM(modelM, 0)
+        Matrix.translateM(modelM, 0, sc.riverOutfallX, 0.08f, sc.riverOutfallZ)
+        Matrix.scaleM(modelM, 0, spPulse, 0.88f + sin(elapsed * 9.1f) * 0.18f, spPulseZ)
+        drawLit(sc.outfallSplash, tx.foam, tx.flatNormal, nStr = 0f, rough = 0.65f, metal = 0f, alpha = 0.88f, model = modelM)
 
         if (xrayPipes) {
             drawLit(sc.pipesWater, tx.white, tx.flatNormal, nStr = 0f, rough = 0.3f, metal = 0.3f, alpha = 0.32f)
             drawLit(sc.pipesWaste, tx.white, tx.flatNormal, nStr = 0f, rough = 0.3f, metal = 0.3f, alpha = 0.32f)
         }
 
-        if (nightK > 0.72f) {
-            val gAlpha = ((nightK - 0.72f) / 0.28f) * 0.30f
-            for (i in 0 until 2) {
-                val gx = WtpSceneBuilder.riverCenterX(-18f + i * 24f) + 5.8f + sin(elapsed * 0.6f + i * 3f) * 1.4f
-                val gz = -18f + i * 24f + cos(elapsed * 0.5f + i) * 1.8f
+        // Eerie translucent river spirits (3 ghosts drifting softly over the river at night, Fresnel rim-glow!)
+        if (nightK > 0.52f) {
+            val gFade = smoothstep(0.52f, 0.85f, nightK)
+            val ghostZones = floatArrayOf(-9f, -19f, 7f)
+            for (i in ghostZones.indices) {
+                val ph = i * 2.15f
+                val gz = ghostZones[i] + sin(elapsed * 0.25f + ph) * 2.4f
+                val gx = WtpSceneBuilder.riverCenterX(gz) + sin(elapsed * 0.42f + ph) * 1.15f
+                val gy = 0.18f + sin(elapsed * 1.65f + ph) * 0.16f
+                val gScale = if (i == 0) 0.72f else 0.56f
+                val faceYaw = atan2(eyeX - gx, eyeZ - gz) * 180f / PI.toFloat() * 0.35f + sin(elapsed * 0.5f + ph) * 22f
+                val gAlpha = gFade * (0.62f + 0.18f * sin(elapsed * 2.2f + ph))
+
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, gx, 0.2f + sin(elapsed * 1.8f + i) * 0.25f, gz)
-                tmpEm[0] = 0.65f; tmpEm[1] = 0.9f; tmpEm[2] = 1.0f
-                drawLit(sc.ghostMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.5f, metal = 0f, alpha = gAlpha, emissive = tmpEm, model = modelM)
+                Matrix.translateM(modelM, 0, gx, gy, gz)
+                Matrix.rotateM(modelM, 0, faceYaw, 0f, 1f, 0f)
+                Matrix.scaleM(modelM, 0, gScale, gScale, gScale)
+                drawLit(sc.ghostMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.4f, metal = 0f, alpha = gAlpha, cloth = 3f, isGhost = 1f, model = modelM)
+
+                // Dark sunken hollow eyes & mouth synced to shroud sway
+                tmpRgb[0] = 0.04f; tmpRgb[1] = 0.05f; tmpRgb[2] = 0.08f
+                drawLit(sc.ghostFaceMesh, tx.white, tx.flatNormal, nStr = 0f, rough = 0.9f, metal = 0f, tint = tmpRgb, alpha = gFade * 0.92f, cloth = 3f, model = modelM)
             }
         }
 
-        // Indofood chimney rising steam puffs (camera-facing billboards!)
+        // Camera-facing billboards: Indofood chimney steam + Waterfall spray mist + Flying water droplets
         GLES30.glUseProgram(unlitProg)
         GLES30.glUniformMatrix4fv(uViewProj, 1, false, viewProjM, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -1028,22 +1086,64 @@ class WtpGlRenderer(
             drawUnlit(sc.unitBillboard, tx.smokePuff, tmpRgb, alpha, modelM)
         }
 
+        // Waterfall spray mist clouds rising around impact point
+        val outYawDeg = atan2(eyeX - sc.riverOutfallX, eyeZ - sc.riverOutfallZ) * 180f / PI.toFloat()
+        tmpRgb[0] = 0.90f; tmpRgb[1] = 0.96f; tmpRgb[2] = 1.0f
+        for (i in 0 until 6) {
+            val ph = (elapsed * 0.72f + i / 6f) % 1f
+            val mx = sc.riverOutfallX + (sin(i * 2.4f + elapsed * 0.4f) * 0.48f) + ph * 0.25f
+            val my = 0.16f + ph * 1.18f
+            val mz = sc.riverOutfallZ + cos(i * 1.9f) * 0.52f + ph * 0.55f
+            val mScale = 0.75f + ph * 1.35f
+            val mAlpha = sin(ph * PI.toFloat()) * (0.48f - 0.18f * nightK)
+            Matrix.setIdentityM(modelM, 0)
+            Matrix.translateM(modelM, 0, mx, my, mz)
+            Matrix.rotateM(modelM, 0, outYawDeg, 0f, 1f, 0f)
+            Matrix.scaleM(modelM, 0, mScale, mScale * 0.85f, 1f)
+            drawUnlit(sc.unitBillboard, tx.smokePuff, tmpRgb, mAlpha, modelM)
+        }
+
+        // Ballistic arcing water spray droplets bursting from waterfall splash
+        tmpRgb[0] = 0.92f; tmpRgb[1] = 0.98f; tmpRgb[2] = 1.0f
+        for (i in 0 until 14) {
+            val spd = 1.15f + (i % 4) * 0.22f
+            val ph = (elapsed * spd + i * 0.19f) % 1f
+            val ang = (i * 2.399f) + sin(elapsed * 0.6f + i) * 0.2f
+            val vx = cos(ang) * (0.65f + (i % 3) * 0.28f) + 0.35f
+            val vz = sin(ang) * (0.78f + (i % 3) * 0.24f)
+            val dx = sc.riverOutfallX + vx * ph
+            val dz = sc.riverOutfallZ + vz * ph
+            val dy = 0.08f + ph * (1.15f - ph * 1.32f)
+            if (dy < 0.02f) continue
+            val ds = (0.065f + (1f - ph) * 0.045f)
+            Matrix.setIdentityM(modelM, 0)
+            Matrix.translateM(modelM, 0, dx, dy, dz)
+            Matrix.scaleM(modelM, 0, ds, ds * 1.35f, ds)
+            drawUnlit(sc.unitSphere, tx.white, tmpRgb, (1f - ph) * 0.85f, modelM)
+        }
+
         // ---------------- ADDITIVE HDR VFX PASS ----------------
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
 
         if (nightK > 0.22f) {
             val k = smoothstep(0.22f, 0.8f, nightK)
-            tmpRgb[0] = 1.0f; tmpRgb[1] = 0.82f; tmpRgb[2] = 0.50f
+            tmpRgb[0] = 1.0f; tmpRgb[1] = 0.84f; tmpRgb[2] = 0.54f
             sc.lampPositions.forEach { lp ->
+                val lx = lp.x + 0.62f
+                val ly = 4.66f
+                // Soft warm light pool on asphalt/ground
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, lp.x + 0.62f, 0.08f, lp.z)
-                Matrix.scaleM(modelM, 0, 9.6f, 1f, 9.6f)
-                drawUnlit(sc.unitQuad, tx.glowRadial, tmpRgb, 0.44f * k, modelM)
+                Matrix.translateM(modelM, 0, lx, 0.08f, lp.z)
+                Matrix.scaleM(modelM, 0, 9.2f, 1f, 9.2f)
+                drawUnlit(sc.unitQuad, tx.glowRadial, tmpRgb, 0.36f * k, modelM)
 
+                // Smooth camera-facing radial halo billboard (eliminates harsh yellow saucer edges!)
+                val lYaw = atan2(eyeX - lx, eyeZ - lp.z) * 180f / PI.toFloat()
                 Matrix.setIdentityM(modelM, 0)
-                Matrix.translateM(modelM, 0, lp.x + 0.62f, 4.62f, lp.z)
-                Matrix.scaleM(modelM, 0, 1.55f, 0.72f, 1.55f)
-                drawUnlit(sc.unitSphere, tx.glowRadial, tmpRgb, 0.55f * k, modelM)
+                Matrix.translateM(modelM, 0, lx, ly, lp.z)
+                Matrix.rotateM(modelM, 0, lYaw, 0f, 1f, 0f)
+                Matrix.scaleM(modelM, 0, 2.35f, 2.35f, 1f)
+                drawUnlit(sc.unitBillboard, tx.glowRadial, tmpRgb, 0.48f * k, modelM)
             }
             // PPLI Truck warm headlight ground beam ahead of truck cab
             val radYaw = truckPose.yawDeg * PI.toFloat() / 180f
@@ -1056,7 +1156,7 @@ class WtpGlRenderer(
             drawUnlit(sc.unitQuad, tx.glowRadial, tmpRgb, 0.52f * k, modelM)
         }
 
-        // Aeration bubbles & outfall ripples
+        // Aeration bubbles & outfall ripples drifting smoothly downstream
         tmpRgb[0] = 0.78f; tmpRgb[1] = 0.94f; tmpRgb[2] = 1.0f
         sc.aerationBubbles.forEachIndexed { idx, b ->
             val ph = (elapsed * 1.1f + idx * 0.27f) % 1f
@@ -1066,31 +1166,56 @@ class WtpGlRenderer(
             Matrix.scaleM(modelM, 0, r, 1f, r)
             drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - ph) * 0.48f, modelM)
         }
-        for (i in 0 until 3) {
-            val ph = (elapsed * 0.55f + i * 0.33f) % 1f
-            val scR = 0.7f + ph * 4.4f
+        for (i in 0 until 4) {
+            val ph = (elapsed * 0.58f + i * 0.25f) % 1f
+            val scR = 0.85f + ph * 4.8f
+            val driftZ = ph * 1.65f
             Matrix.setIdentityM(modelM, 0)
-            Matrix.translateM(modelM, 0, sc.riverOutfallX, 0.10f, sc.riverOutfallZ)
-            Matrix.scaleM(modelM, 0, scR, 1f, scR)
-            drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - ph) * 0.56f, modelM)
+            Matrix.translateM(modelM, 0, sc.riverOutfallX + ph * 0.25f, 0.10f, sc.riverOutfallZ + driftZ)
+            Matrix.scaleM(modelM, 0, scR, 1f, scR * 1.12f)
+            drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - ph) * 0.58f, modelM)
+        }
+        // Subtle water surface splash ring whenever a leaping fish re-enters
+        sc.fishList.forEachIndexed { idx, f ->
+            if (idx % 3 != 0) return@forEachIndexed
+            val cycle = (elapsed * 0.34f + f.phase) % 1f
+            if (cycle < 0.76f) {
+                val rp = (cycle / 0.32f).coerceIn(0f, 1f)
+                if (rp < 1f) {
+                    val zRaw = f.baseZ + elapsed * f.speed * 1.45f
+                    val zPos = -38f + ((zRaw + 38f) % 68f + 68f) % 68f
+                    val xPos = WtpSceneBuilder.riverCenterX(zPos) + f.offX * 0.62f
+                    Matrix.setIdentityM(modelM, 0)
+                    Matrix.translateM(modelM, 0, xPos, 0.09f, zPos)
+                    Matrix.scaleM(modelM, 0, 0.35f + rp * 1.65f, 1f, 0.35f + rp * 1.65f)
+                    drawUnlit(sc.unitRing, tx.white, tmpRgb, (1f - rp) * 0.55f, modelM)
+                }
+            }
         }
 
-        // Active pipe flow cores + traveling beads
-        val coreAlpha = 0.30f + 0.22f * sin(elapsed * 4.8f)
+        // Active pipe flow cores + sleek elongated directional water pulses
+        val coreAlpha = 0.34f + 0.20f * sin(elapsed * 4.8f)
         sc.flows.forEachIndexed { idx, fl ->
             if (!fl.activeFn()) return@forEachIndexed
-            tmpRgb[0] = 0.25f; tmpRgb[1] = 0.84f; tmpRgb[2] = 1.0f
+            tmpRgb[0] = 0.22f; tmpRgb[1] = 0.84f; tmpRgb[2] = 1.0f
             Matrix.setIdentityM(modelM, 0)
             drawUnlit(fl.coreMesh, tx.white, tmpRgb, coreAlpha, modelM)
-            val beadCount = max(1, (fl.totalLen / 3.6f).toInt())
-            tmpRgb[0] = 0.76f; tmpRgb[1] = 0.96f; tmpRgb[2] = 1.0f
-            for (b in 0 until beadCount) {
-                val u = (elapsed * 0.40f + b.toFloat() / beadCount + idx * 0.13f) % 1f
+            val pulseCount = max(1, (fl.totalLen / 3.2f).toInt())
+            tmpRgb[0] = 0.72f; tmpRgb[1] = 0.96f; tmpRgb[2] = 1.0f
+            for (b in 0 until pulseCount) {
+                val u = (elapsed * 0.44f + b.toFloat() / pulseCount + idx * 0.13f) % 1f
                 val p = sampleFlowPoint(fl, u)
+                val p2 = sampleFlowPoint(fl, (u + 0.02f).coerceAtMost(1f))
+                val dx = p2.x - p.x; val dy = p2.y - p.y; val dz = p2.z - p.z
+                val yaw = atan2(-dz, dx) * 180f / PI.toFloat()
+                val horiz = hypot(dx, dz).coerceAtLeast(0.001f)
+                val pitch = atan2(dy, horiz) * 180f / PI.toFloat()
                 Matrix.setIdentityM(modelM, 0)
                 Matrix.translateM(modelM, 0, p.x, p.y, p.z)
-                Matrix.scaleM(modelM, 0, 0.20f, 0.20f, 0.20f)
-                drawUnlit(sc.unitSphere, tx.white, tmpRgb, 0.85f, modelM)
+                Matrix.rotateM(modelM, 0, yaw, 0f, 1f, 0f)
+                Matrix.rotateM(modelM, 0, pitch, 0f, 0f, 1f)
+                Matrix.scaleM(modelM, 0, 0.46f, 0.11f, 0.11f)
+                drawUnlit(sc.unitSphere, tx.white, tmpRgb, 0.88f, modelM)
             }
         }
 
@@ -1276,10 +1401,12 @@ class WtpGlRenderer(
         tint: FloatArray = whiteRgb,
         emissive: FloatArray = blackRgb,
         alpha: Float = 1f,
+        alphaCut: Float = 0f,
         wind: Float = 0f,
         cloth: Float = 0f,
         macro: Float = 0f,
         isWater: Float = 0f,
+        isGhost: Float = 0f,
         subsurf: Float = 0f,
         ao: Float = 0f,
         model: FloatArray? = null,
@@ -1299,11 +1426,13 @@ class WtpGlRenderer(
         GLES30.glUniform1f(lMetal, metal)
         GLES30.glUniform1f(lMacro, macro)
         GLES30.glUniform1f(lWater, isWater)
+        GLES30.glUniform1f(lIsGhost, isGhost)
         GLES30.glUniform1f(lSubsurf, subsurf)
         GLES30.glUniform1f(lContactAO, ao)
         GLES30.glUniform3fv(lTint, 1, tint, 0)
         GLES30.glUniform3fv(lEmissive, 1, emissive, 0)
         GLES30.glUniform1f(lAlpha, alpha)
+        GLES30.glUniform1f(lAlphaCut, alphaCut)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)

@@ -43,7 +43,12 @@ object GlTextures {
         val steelPlate: PbrMaterialTex,
         val plaster: PbrMaterialTex,
         val mud: PbrMaterialTex,
+        val bark: PbrMaterialTex,
         val woodPlank: PbrMaterialTex,
+        val leafCluster: Int,
+        val pineBough: Int,
+        val palmFrond: Int,
+        val streamFoam: Int,
         val waterNormal: Int,
         val windowFacade: Int,
         val foam: Int,
@@ -67,7 +72,9 @@ object GlTextures {
                 steelPlate.albedo, steelPlate.normal,
                 plaster.albedo, plaster.normal,
                 mud.albedo, mud.normal,
+                bark.albedo, bark.normal,
                 woodPlank.albedo, woodPlank.normal,
+                leafCluster, pineBough, palmFrond, streamFoam,
                 waterNormal, windowFacade, foam, glowRadial,
                 ppliSign, indofoodSign, kantorSign, satpamSign, panelSign, chemicalSign, smokePuff
             )
@@ -93,7 +100,12 @@ object GlTextures {
             steelPlate = genSteelTankPlatePbr(med),
             plaster = genPlasterPbr(med),
             mud = genMudPebblePbr(med),
+            bark = genBarkPbr(med),
             woodPlank = genWoodPlankPbr(med),
+            leafCluster = uploadBitmap(genLeafCluster(med), repeat = false),
+            pineBough = uploadBitmap(genPineBough(med), repeat = false),
+            palmFrond = uploadBitmap(genPalmFrond(med), repeat = false),
+            streamFoam = uploadBitmap(genStreamFoam(med), repeat = true),
             waterNormal = genWaterNormal(med),
             windowFacade = uploadBitmap(genWindowFacade(med), repeat = false),
             foam = uploadBitmap(genFoam(med), repeat = true),
@@ -629,6 +641,231 @@ object GlTextures {
             textSize = h * 0.19f
         }
         c.drawText(subtitle, w * 0.5f, h * 0.72f, sp)
+        return bmp
+    }
+
+    /**
+     * Vertical furrowed tropical tree bark PBR texture + Sobel normal map.
+     */
+    private fun genBarkPbr(size: Int): PbrMaterialTex {
+        val rng = Random(303)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val px = IntArray(size * size)
+        val hMap = FloatArray(size * size)
+        for (y in 0 until size) {
+            val fy = y.toFloat() / size
+            for (x in 0 until size) {
+                val fx = x.toFloat() / size
+                val furrow = sin(fx * 2f * PI.toFloat() * 14f + sin(fy * 2f * PI.toFloat() * 3f) * 1.4f) * 0.5f + 0.5f
+                val ridge = sin(fx * 2f * PI.toFloat() * 32f + fy * 6.28f) * 0.5f + 0.5f
+                val cross = sin(fy * 2f * PI.toFloat() * 16f + fx * 12f) * 0.5f + 0.5f
+                val n = rng.nextFloat() * 0.14f
+                val h = (furrow * 0.58f + ridge * 0.24f + cross * 0.10f + n).coerceIn(0f, 1f)
+                hMap[y * size + x] = h
+                val r = (62 + h * 54).toInt().coerceIn(0, 255)
+                val g = (48 + h * 42).toInt().coerceIn(0, 255)
+                val b = (34 + h * 28).toInt().coerceIn(0, 255)
+                px[y * size + x] = Color.rgb(r, g, b)
+            }
+        }
+        bmp.setPixels(px, 0, size, 0, 0, size, size)
+        return PbrMaterialTex(uploadBitmap(bmp, repeat = true), uploadNormalFromHeight(hMap, size, 3.2f))
+    }
+
+    /**
+     * Crisp alpha-cutout broadleaf foliage cluster sprig with 85+ overlapping individually painted leaves.
+     */
+    private fun genLeafCluster(size: Int): Bitmap {
+        val rng = Random(717)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.TRANSPARENT)
+
+        // Subtle woody inner twigs
+        val twig = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(66, 52, 34)
+            strokeWidth = size * 0.016f
+            strokeCap = Paint.Cap.ROUND
+        }
+        val cx = size * 0.5f; val cy = size * 0.54f
+        c.drawLine(cx, size * 0.92f, cx, size * 0.34f, twig)
+        c.drawLine(cx, size * 0.68f, size * 0.26f, size * 0.42f, twig)
+        c.drawLine(cx, size * 0.64f, size * 0.76f, size * 0.40f, twig)
+        c.drawLine(cx, size * 0.48f, size * 0.34f, size * 0.24f, twig)
+        c.drawLine(cx, size * 0.46f, size * 0.68f, size * 0.22f, twig)
+
+        val leafP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val veinP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = size * 0.004f
+        }
+        val path = Path()
+
+        // Draw 92 varied tropical almond leaves in back-to-front brightness order
+        for (i in 0 until 92) {
+            val layer = i / 92f // deeper dark leaves first, bright sunlit tips on top
+            val ang = rng.nextFloat() * 2f * PI.toFloat()
+            val rad = sqrt(rng.nextFloat()) * size * 0.38f
+            val lx = cx + cos(ang) * rad * 1.05f
+            val ly = cy + sin(ang) * rad * 0.92f - layer * size * 0.04f
+            val rotDeg = (ang * 180f / PI.toFloat()) + (rng.nextFloat() - 0.5f) * 90f
+            val len = size * (0.095f + rng.nextFloat() * 0.068f)
+            val wid = len * (0.44f + rng.nextFloat() * 0.14f)
+
+            val shade = 0.55f + layer * 0.58f + (rng.nextFloat() - 0.5f) * 0.18f
+            val r = (54f * shade + layer * 26f).toInt().coerceIn(22, 165)
+            val g = (108f * shade + layer * 34f).toInt().coerceIn(46, 215)
+            val b = (36f * shade + layer * 10f).toInt().coerceIn(16, 110)
+
+            c.save()
+            c.translate(lx, ly)
+            c.rotate(rotDeg)
+            path.reset()
+            path.moveTo(-len * 0.5f, 0f)
+            path.quadTo(0f, -wid * 0.85f, len * 0.5f, 0f)
+            path.quadTo(0f, wid * 0.85f, -len * 0.5f, 0f)
+            path.close()
+            leafP.color = Color.argb(255, r, g, b)
+            c.drawPath(path, leafP)
+            veinP.color = Color.argb(115, (r + 32).coerceAtMost(255), (g + 42).coerceAtMost(255), (b + 16).coerceAtMost(255))
+            c.drawLine(-len * 0.42f, 0f, len * 0.42f, 0f, veinP)
+            c.restore()
+        }
+        return bmp
+    }
+
+    /**
+     * Crisp alpha-cutout feathered pine bough card running u=0 (trunk base) to u=1 (pointed tip).
+     */
+    private fun genPineBough(size: Int): Bitmap {
+        val rng = Random(818)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.TRANSPARENT)
+
+        val midY = size * 0.5f
+        val twig = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(74, 54, 34)
+            strokeWidth = size * 0.022f
+            strokeCap = Paint.Cap.ROUND
+        }
+        c.drawLine(0f, midY, size * 0.94f, midY, twig)
+
+        val needle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND
+        }
+        // Lateral sub-twigs & dense pine needle sprays
+        for (i in 0 until 26) {
+            val u = 0.04f + (i / 25f) * 0.90f
+            val bx = u * size
+            val spread = (1f - u * 0.72f) * size * 0.44f
+            for (side in listOf(-1f, 1f)) {
+                val tx = (bx + spread * 0.55f).coerceAtMost(size * 0.99f)
+                val ty = midY + side * spread
+                needle.color = Color.rgb(58, 44, 30)
+                needle.strokeWidth = size * 0.009f
+                c.drawLine(bx, midY, tx, ty, needle)
+
+                // Individual fanning pine needles along sub-twig
+                val steps = 11
+                for (k in 0..steps) {
+                    val f = k.toFloat() / steps
+                    val nx0 = bx + (tx - bx) * f
+                    val ny0 = midY + (ty - midY) * f
+                    val nLen = size * (0.048f + rng.nextFloat() * 0.036f) * (1f - u * 0.35f)
+                    val baseAng = kotlin.math.atan2(side * spread, spread * 0.55f)
+                    for (s in -1..1) {
+                        val ang = baseAng + s * 0.52f + (rng.nextFloat() - 0.5f) * 0.2f
+                        val bright = 0.65f + u * 0.45f + f * 0.22f
+                        needle.color = Color.rgb(
+                            (28f * bright).toInt().coerceIn(14, 110),
+                            (74f * bright).toInt().coerceIn(36, 165),
+                            (34f * bright).toInt().coerceIn(16, 95)
+                        )
+                        needle.strokeWidth = size * 0.011f
+                        c.drawLine(nx0, ny0, nx0 + cos(ang) * nLen, ny0 + sin(ang) * nLen, needle)
+                    }
+                }
+            }
+        }
+        return bmp
+    }
+
+    /**
+     * Lush feathered coconut palm frond running u=0 (stem base) to u=1 (pointed tip).
+     */
+    private fun genPalmFrond(size: Int): Bitmap {
+        val rng = Random(919)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.TRANSPARENT)
+        val midY = size * 0.5f
+
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val path = Path()
+
+        // 42 sweeping individual leaflets per side
+        val pairs = 42
+        for (i in 0 until pairs) {
+            val u = 0.06f + (i.toFloat() / pairs) * 0.90f
+            val bx = u * size
+            // Natural wide palm silhouette tapering at base & tip
+            val env = sin(u * PI.toFloat()).let { s -> s * (0.45f + 0.55f * (1f - u * 0.45f)) }
+            val len = size * 0.46f * env
+            val w = size * 0.019f * (0.7f + 0.35f * env)
+            val sweep = len * (0.28f + u * 0.36f)
+            for (side in listOf(-1f, 1f)) {
+                val shade = 0.72f + u * 0.35f + (rng.nextFloat() - 0.5f) * 0.14f
+                val r = (56f * shade + u * 22f).toInt().coerceIn(24, 155)
+                val g = (118f * shade + u * 24f).toInt().coerceIn(54, 200)
+                val b = (32f * shade).toInt().coerceIn(14, 90)
+                p.color = Color.argb(255, r, g, b)
+                path.reset()
+                path.moveTo(bx - w * 0.5f, midY)
+                path.quadTo(bx + sweep * 0.4f, midY + side * len * 0.55f, (bx + sweep).coerceAtMost(size.toFloat()), midY + side * len)
+                path.quadTo(bx + sweep * 0.55f + w, midY + side * len * 0.48f, bx + w * 0.5f, midY)
+                path.close()
+                c.drawPath(path, p)
+            }
+        }
+
+        // Strong central rachis stem drawn cleanly on top
+        val stem = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(92, 126, 42)
+            strokeCap = Paint.Cap.ROUND
+        }
+        for (i in 0 until 20) {
+            val u0 = i / 20f; val u1 = (i + 1) / 20f
+            stem.strokeWidth = size * (0.032f * (1f - u0 * 0.76f))
+            c.drawLine(u0 * size, midY, u1 * size, midY, stem)
+        }
+        return bmp
+    }
+
+    /**
+     * Seamless vertical streaky falling-water froth texture for parabolic effluent waterfall.
+     */
+    private fun genStreamFoam(size: Int): Bitmap {
+        val rng = Random(515)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.argb(145, 196, 236, 252))
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND
+        }
+        repeat(240) {
+            val x = rng.nextFloat() * size
+            val y = rng.nextFloat() * size
+            val h = size * (0.14f + rng.nextFloat() * 0.34f)
+            val w = 2.5f + rng.nextFloat() * 9.5f
+            val alpha = 75 + rng.nextInt(165)
+            p.color = Color.argb(alpha, 235 + rng.nextInt(20), 247 + rng.nextInt(8), 255)
+            p.strokeWidth = w
+            c.drawLine(x, y - h * 0.5f, x, y + h * 0.5f, p)
+            // Seamless vertical wrap
+            if (y - h * 0.5f < 0f) c.drawLine(x, y + size - h * 0.5f, x, y + size + h * 0.5f, p)
+            if (y + h * 0.5f > size) c.drawLine(x, y - size - h * 0.5f, x, y - size + h * 0.5f, p)
+        }
         return bmp
     }
 }
